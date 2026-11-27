@@ -1,0 +1,5 @@
+{
+  "staff_opt_in": true,
+  "column": "Staff may read",
+  "why": "The Chief opts a Mirror table in for Staff one table at a time, by ticking its Table Registry 'Staff may read' (Chief-only); org.py staff-roles then gives the Staff role read-only on that table, every row, copy and download off. A Staff speaker's reads and shows on a Mirror that is not ticked are refused in plain words, as Lark itself would give them nothing. Lead, Manager and Chief speakers read as before. The Gate bot reads as the speaker either way, so Lark still decides which rows come back. false turns Staff Mirror reads off for this Gate bot whatever the column says."
+}

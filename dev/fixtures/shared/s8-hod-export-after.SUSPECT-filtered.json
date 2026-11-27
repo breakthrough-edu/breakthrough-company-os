@@ -1,0 +1,9 @@
+{
+  "scopes": {
+    "tenant": [],
+    "user": [
+      "drive:drive.metadata:readonly",
+      "drive:drive:readonly"
+    ]
+  }
+}

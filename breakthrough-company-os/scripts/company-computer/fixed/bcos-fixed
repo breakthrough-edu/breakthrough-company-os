@@ -1,0 +1,813 @@
+#!/usr/bin/python3 -I
+"""bcos-fixed: the fixed scripts of the company computer.
+
+The maintenance account (the Super Admin's account, reached over SSH) may run this one file as
+root, through one sudoers line, and nothing else as root. It is owned by root, so neither the
+maintenance account nor the bot user can change what it does; it acts only on what machine.json
+(also root's) names. The maintenance account can therefore restart, pause and check the bots,
+probe the logins and apply the repo's new version, but it cannot read a key or change a bot's
+code: the only way to new code is `apply-update`, which takes the repo's own origin and
+nothing else.
+
+    sudo bcos-fixed status [--json]            every machine, the last beat, the usage reading, the acceptance
+                                               and the backup's last read-back; --json for the dashboard
+    sudo bcos-fixed restart <machine|all>
+    sudo bcos-fixed pause <machine>            stays paused across a restart of the computer
+    sudo bcos-fixed resume <machine>
+    sudo bcos-fixed self-check                 each machine's own check, and the computer's settings
+    sudo bcos-fixed login-probe                the bots' Claude login (and the usage reading its run saw)
+    sudo bcos-fixed resend-stuck <machine>     send a stuck write back through its flow
+    sudo bcos-fixed apply-update               the repos' new version from their own origin, then restart
+    sudo bcos-fixed install-key --service S --account A
+                                               write a key; asks for it with no echo; never reads one back
+    sudo bcos-fixed logs <machine> [--lines N]
+    sudo bcos-fixed doors                      the maintenance account's SSH keys (count, fingerprints) and the
+                                               date its password was last set; never a value
+
+Every run adds one line (who, verb, machine, exit) to fixed.log; never a key, never a message.
+Every FAILED line is followed by a Next: line.
+
+EXIT 0 ok · 2 usage or layout problem · 3 a system command refused or did not answer ·
+6 done, but something needs a look (self-check, status)
+"""
+import getpass
+import json
+import os
+import plistlib
+import re
+import sys
+import warnings
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import bcos_common as C  # noqa: E402
+
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
+AUTH_ERROR = re.compile(r"OAuth (session|token)[^\n]{0,40}expired|authentication_error|Invalid API key|"
+                        r"Please run /login|not logged in|401 Unauthorized|invalid x-api-key|"
+                        # a cut or revoked setup-token, as Claude Code 2.1.310 words it
+                        r"OAuth access token is invalid|Failed to authenticate", re.I)
+# The bots' setup-token's shape: the prefix `claude setup-token` prints (the form every
+# stand-in here and the owner's own notes use) and the length of a whole one, measured in a live test
+# (a working token was 108 characters; the four cut ones, 81). Only the length is ever printed.
+SETUP_TOKEN = {"service": "claude", "account": "setup-token", "prefix": "sk-ant-oat01-", "length": 108}
+
+
+def say(line, nxt=None):
+    print(line)
+    if nxt:
+        print("Next: %s" % nxt)
+
+
+def bins(lay, name):
+    return lay["bins"][name]
+
+
+def launchctl(lay, *args):
+    code, so, se = C.run([bins(lay, "launchctl")] + list(args), timeout=60)
+    return code, (so + se).strip()
+
+
+def paused_path(lay):
+    return os.path.join(lay["paths"]["state"], "paused.json")
+
+
+def paused(lay):
+    return set((C.read_json(paused_path(lay), {}) or {}).get("paused", []))
+
+
+def marker_path(lay, label):
+    """One file per paused machine, by launchd label: install.sh says 'paused' only
+    when this file is there, since it cannot read paused.json's names."""
+    return os.path.join(lay["paths"]["state"], "paused", label)
+
+
+def set_paused(lay, names):
+    C.write_json(paused_path(lay), {"paused": sorted(names), "at": C.iso()}, mode=0o644)
+    folder = os.path.join(lay["paths"]["state"], "paused")
+    os.makedirs(folder, mode=0o755, exist_ok=True)
+    for m in lay.get("machines", []):
+        f = marker_path(lay, m["label"])
+        if m["name"] in names and not os.path.exists(f):
+            with open(f, "w") as fh:
+                fh.write("paused by bcos-fixed pause; bcos-fixed resume removes it\n")
+        elif m["name"] not in names and os.path.exists(f):
+            os.unlink(f)
+
+
+def pick(lay, target, allow_all=False):
+    if allow_all and target == "all":
+        return list(lay.get("machines", []))
+    return [C.machine_by_name(lay, target)]
+
+
+# [the verbs]
+
+def acceptance(lay):
+    """(summary, one line) of the acceptance, read by accept's own code (fixed/accept), never a copy of it."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("bcos_accept", os.path.join(HERE, "accept"))
+    spec = importlib.util.spec_from_loader("bcos_accept", loader)
+    A = importlib.util.module_from_spec(spec)
+    loader.exec_module(A)
+    A.VERSION["now"] = A.kit_version(lay)
+    res = A.load(lay)
+    return A.summary(lay, res), A.one_line(lay, res)
+
+
+def scheduled_every(m):
+    """A scheduled machine's interval in seconds from its installed plist (StartInterval), or None."""
+    try:
+        with open(m["plist"], "rb") as fh:
+            v = plistlib.load(fh).get("StartInterval")
+        return v if isinstance(v, int) and v > 0 else None
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return None
+
+
+def v_status(lay, a):
+    bot = lay["users"]["bot"]
+    stopped = paused(lay)
+    worst = 0
+    view = {"computer": lay["computer"], "at": C.iso(), "machines": [], "heartbeat": None, "usage_reading": None,
+            "acceptance": None, "backup_read_back": None}
+    for m in lay.get("machines", []):
+        scheduled = not keeps_alive(m)
+        if m["name"] in stopped:
+            view["machines"].append(C.machine_view(m, None, scheduled, paused=True))
+            if not a.json:
+                print("%s: PAUSED (sudo bcos-fixed resume %s)" % (m["name"], json.dumps(m["name"], ensure_ascii=False)))
+            continue
+        code, so, se = C.as_user(lay, bot, m["status"], timeout=90)
+        tail = ((so or se).strip().splitlines() or [""])[-1]
+        if not a.json:
+            print("%s: exit %s: %s" % (m["name"], code, C.first_line(so) or tail))
+        if code not in (0, 5):
+            worst = 6
+        working = code == 0 or (code == 5 and m.get("kind") in ("pipe", "auditor"))
+        said = None if working else ((C.first_line(so) or tail).strip()[:200] or "no answer (exit %s)" % code)
+        s = {"code": code, "working": working, "said": said}
+        mv = C.machine_view(m, s, scheduled, text=so, every=scheduled_every(m),
+                            due=due_hours(m) if m.get("kind") == "backup" else None)
+        if not mv["last_activity"]:
+            mv["last_activity"] = (C.first_line(so) or tail).strip()[:200] or None
+        mv["code"] = code
+        view["machines"].append(mv)
+        if m.get("kind") == "backup" and mv["last_good"] and not view["backup_read_back"]:
+            # a backup counts a copy good only once both copies read back, so its last good copy is its last read-back
+            view["backup_read_back"] = {"machine": m["name"], "at": mv["last_good"]}
+    hb = C.read_json(os.path.join(lay["paths"]["bot_state"], "heartbeat.json"), None)
+    if hb:
+        # the beat's age, and never its own "OK" once the Chief's alarm would have rung (Last beat + the kit's
+        # alarm_after_minutes); a layout without it falls back to twice the heartbeat's interval
+        every = heartbeat_every(lay)
+        mins = lay.get("alarm_after_minutes")
+        stale_after = mins * 60 if isinstance(mins, int) and not isinstance(mins, bool) and mins > 0 else 2 * every
+        at = C.parse_iso(hb.get("at"))
+        age = (C.now() - at).total_seconds() if at and at.tzinfo else None
+        stale = age is None or age >= stale_after
+        view["heartbeat"] = {"at": hb.get("at"), "age_seconds": int(age) if age is not None else None, "stale": stale,
+                             "state": hb.get("state"), "lark_error": hb.get("lark_error"), "every_seconds": every,
+                             "warning": hb.get("warning")}
+        if stale:
+            worst = 6
+            if not a.json:
+                print("Last beat: %s, %s: STALE, the heartbeat is not beating (it beats every %d seconds; the alarm rings %d "
+                      "minutes after the last beat)%s" % (
+                          hb.get("at"), "%s ago" % ages(age) if age is not None else "age unknown", every, stale_after // 60,
+                          ("; Lark: %s" % hb["lark_error"]) if hb.get("lark_error") else ""))
+        elif not a.json:
+            print("Last beat: %s, %s ago, %s%s" % (hb.get("at"), ages(age), hb.get("state"),
+                                                 ("; Lark: %s" % hb["lark_error"]) if hb.get("lark_error") else ""))
+        if hb.get("warning") and not a.json:
+            print("Usage warning since %s: %s" % (hb.get("warning_since"), hb["warning"]))
+    else:
+        if not a.json:
+            print("Last beat: none yet")
+        worst = 6
+    u = C.newest_reading(lay)
+    w = ((u.get("windows") or {}).get("seven_day") or {}).get("utilization") if u else None
+    view["usage_reading"] = {"at": u.get("at"), "weekly_percent": round(100.0 * w, 1) if isinstance(w, (int, float)) else None,
+                     "extra_usage": u.get("isUsingOverage") is True} if u else None
+    if not a.json:
+        if not u:
+            print("Usage reading: none yet (it comes with a bot's next Claude run, from its rate_limit_event)")
+        else:
+            print("Usage reading: %s, weekly %s, extra usage %s (rate_limit_event)" % (
+                u.get("at"), "%s%%" % view["usage_reading"]["weekly_percent"] if view["usage_reading"]["weekly_percent"] is not None else "not given",
+                "in use" if view["usage_reading"]["extra_usage"] else "not in use"))
+    try:
+        summ, line = acceptance(lay)
+        view["acceptance"] = dict(summ, line=line)
+    except Exception as exc:  # the status still answers when the acceptance cannot be read
+        line = "Acceptance: could not be read (%s)" % exc.__class__.__name__
+        view["acceptance"] = {"line": line}
+    rb = view["backup_read_back"]
+    rb_line = "Backup's last read-back: %s (%s, both copies read back)" % (rb["at"], rb["machine"]) if rb else \
+        "Backup's last read-back: none yet" if any(m.get("kind") == "backup" for m in lay.get("machines", [])) else \
+        "Backup's last read-back: no backup on this computer"
+    if a.json:
+        view["exit"] = worst
+        print(json.dumps(view, ensure_ascii=False))
+        return worst, None, None  # the JSON alone, for the dashboard
+    print(line)
+    print(rb_line)
+    return worst, "STATUS: %d machine(s) on %s." % (len(lay.get("machines", [])), lay["computer"]), None
+
+
+def heartbeat_every(lay):
+    return C.heartbeat_every(lay)
+
+
+def ages(seconds):
+    s = max(0, int(seconds))
+    if s < 120:
+        return "%d seconds" % s
+    if s < 7200:
+        return "%d minutes" % (s // 60)
+    return "%d hours" % (s // 3600)
+
+
+def v_restart(lay, a):
+    stopped = paused(lay)
+    done, scheduled = [], []
+    for m in pick(lay, a.target, allow_all=True):
+        if m["name"] in stopped:
+            if a.target == "all":
+                continue
+            return 2, "FAILED: '%s' is paused." % m["name"], "sudo bcos-fixed resume %s" % json.dumps(m["name"], ensure_ascii=False)
+        code, out = launchctl(lay, "kickstart", "-k", "system/%s" % m["label"])
+        if code != 0:
+            return 3, "FAILED: launchd did not restart '%s' (exit %s)." % (m["name"], code), \
+                "sudo bcos-fixed resume %s, then status" % json.dumps(m["name"], ensure_ascii=False)
+        done.append(m["name"])
+        if not keeps_alive(m):
+            scheduled.append(m)
+    line = "RESTARTED: %s." % (", ".join(done) or "nothing (every machine is paused)")
+    if not scheduled:
+        return 0, line, None
+    # A job launchd does not keep alive (the Backup, the heartbeat, a calendar or interval job) runs once now
+    # and ends: say so, and where its result is.
+    for m in scheduled:
+        q = json.dumps(m["name"], ensure_ascii=False)
+        line += " '%s' is a scheduled job: it was started now, once; its result is in sudo bcos-fixed logs %s." % (m["name"], q)
+        hours = due_hours(m) if m.get("kind") == "backup" else None
+        if hours is not None:
+            line += " It skips when its last good copy is under %s hours old." % hours
+    return 0, line, "sudo bcos-fixed logs %s" % json.dumps(scheduled[0]["name"], ensure_ascii=False)
+
+
+def keeps_alive(m):
+    """True when the machine's installed plist has launchd keep it alive (a daemon); False for a job that runs
+    and ends (a calendar or interval job), or when the plist cannot be read."""
+    try:
+        with open(m["plist"], "rb") as fh:
+            return bool(plistlib.load(fh).get("KeepAlive"))
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return False
+
+
+def v_pause(lay, a):
+    m = C.machine_by_name(lay, a.target)
+    launchctl(lay, "disable", "system/%s" % m["label"])
+    code, out = launchctl(lay, "bootout", "system/%s" % m["label"])
+    names = paused(lay) | {m["name"]}
+    set_paused(lay, names)
+    return 0, "PAUSED: '%s'; it stays paused after a restart of the computer." % m["name"], \
+        "sudo bcos-fixed resume %s" % json.dumps(m["name"], ensure_ascii=False)
+
+
+def v_resume(lay, a):
+    m = C.machine_by_name(lay, a.target)
+    launchctl(lay, "enable", "system/%s" % m["label"])
+    code, out = launchctl(lay, "bootstrap", "system", m["plist"])
+    if code != 0 and "already" not in out.lower() and code != 37:
+        return 3, "FAILED: launchd did not start '%s' again (exit %s)." % (m["name"], code), \
+            "sudo bcos-fixed self-check, then tell the owner: the plist %s may be missing." % m["plist"]
+    set_paused(lay, paused(lay) - {m["name"]})
+    return 0, "RESUMED: '%s'." % m["name"], None
+
+
+def computer_checks(lay):
+    """The computer's own settings, each as (result words, True/False)."""
+    out = []
+    code, so, se = C.run([bins(lay, "fdesetup"), "status"])
+    out.append(("FileVault is on", code == 0 and "FileVault is On" in so))
+    code, cap, se = C.run([bins(lay, "pmset"), "-g", "cap"])
+    if code == 0 and re.search(r"^\s*autorestart\b", cap, re.M) is None:
+        # rule N: checked only where the platform has it (a macOS VM's pmset -g cap lists no autorestart)
+        out.append(("not applicable here: this platform has no autorestart after a power cut (pmset -g cap)", True))
+    else:
+        code, so, se = C.run([bins(lay, "pmset"), "-g"])
+        out.append(("the computer starts again after a power cut (autorestart 1)",
+                    code == 0 and re.search(r"^\s*autorestart\s+1\b", so, re.M) is not None))
+    code, so, se = C.run([bins(lay, "defaults"), "read", "/Library/Preferences/com.apple.loginwindow", "autoLoginUser"])
+    out.append(("nobody is logged in automatically", code != 0))
+    keys = lay["paths"]["keys"]
+    try:
+        st = os.stat(keys)
+        out.append(("the key folder opens for the bot user only (0700)", (st.st_mode & 0o777) == 0o700))
+    except OSError:
+        out.append(("the key folder is there", False))
+    out.append(("the maintenance account's sudoers line is in place", os.path.exists(lay["paths"]["sudoers"])))
+    code, so, se = C.run([bins(lay, "launchctl"), "print", "system/com.openssh.sshd"])
+    out.append(("Remote Login is on", code == 0))
+    return out
+
+
+def tool_checks(lay):
+    """claude and lark-cli start under the daemons' own PATH (C.tool_path), as the bot user, who
+    runs claude (claude-bot) and lark-cli (the heartbeat and the machines). A claude or lark-cli
+    installed by npm is a node script, so this is the line that says when node cannot be found. Each
+    as (result words, True/False)."""
+    env_bin = lay["bins"].get("env") or "/usr/bin/env"
+    path = C.tool_path(lay)
+    out = []
+    for user, home, name, tool in ((lay["users"]["bot"], lay["homes"]["bot"], "claude", lay["claude"]["bin"]),
+                                   (lay["users"]["bot"], lay["homes"]["bot"], "lark-cli", lay.get("lark_cli"))):
+        code, so, se = C.as_user(lay, user, [env_bin, "-i", "HOME=%s" % home, "USER=%s" % user, "LOGNAME=%s" % user,
+                                             "PATH=%s" % path, "LANG=en_US.UTF-8", tool or name, "--version"], timeout=60)
+        words = "%s --version runs as %s with the daemons' PATH" % (name, user)
+        if code != 0:
+            said = ((se or so or "").strip().splitlines() or ["no output"])[-1][:160]
+            words = "%s --version did NOT run as %s with the daemons' PATH %s (exit %s: %s)" % (name, user, path, code, said)
+        out.append((words, code == 0))
+    return out
+
+
+def v_self_check(lay, a):
+    bot = lay["users"]["bot"]
+    bad = 0
+    not_running = []
+    for m in lay.get("machines", []):
+        if m["name"] in paused(lay):
+            print("  - %s: paused, not checked" % m["name"])
+            continue
+        code, so, se = C.as_user(lay, bot, m["check"], timeout=180)
+        good = code == 0
+        # the check's own words: its stdout, else its stderr; never an empty tail
+        said = C.first_line(so) or ("" if good else (C.first_line(se) or ((se or "").strip().splitlines() or [""])[0].strip()))
+        print("  %s %s: exit %s%s" % ("+" if good else "x", m["name"], code, (": %s" % said) if said else ""))
+        # a check reads the configuration only; a parked or stopped daemon passes it. So
+        # each machine's own status is read too, the one reading accept's restart line and the heartbeat use.
+        # A machine is counted once, whether its check, its own status or both say something is wrong.
+        st = C.own_status(lay, m)
+        bad += (not good) or (not st["working"])
+        if not st["working"]:
+            not_running.append(m["name"])
+            print("  x %s: %s by its own status: %s (exit %s)" % (
+                m["name"], "parked" if st["parked"] else "not running", st["said"], st["code"]))
+            if st["next"]:
+                print("      its Next: %s" % st["next"])
+    tools_bad = 0
+    for words, good in tool_checks(lay):
+        tools_bad += not good
+        print("  %s %s" % ("+" if good else "x", words))
+    bad += tools_bad
+    for words, good in computer_checks(lay):
+        bad += not good
+        print("  %s %s" % ("+" if good else "x", words))
+    if tools_bad:
+        return 6, "SELF-CHECK: %d thing(s) need a look; a tool does not start under the daemons' PATH." % bad, \
+            "install node, claude and lark-cli where every account can run them (references/set-up-the-company-computer.md, " \
+            "part 1, step 0), give init their full paths, then write-install and install.sh again."
+    if not_running:
+        q = json.dumps(not_running[0], ensure_ascii=False)
+        return 6, "SELF-CHECK: %d thing(s) need a look; not running by its own status: %s." % (bad, ", ".join(not_running)), \
+            "fix what its own status says (its Next above), then sudo bcos-fixed restart %s; one paused by bcos-fixed " \
+            "pause: sudo bcos-fixed resume %s. Then sudo bcos-fixed self-check again." % (q, q)
+    if bad:
+        return 6, "SELF-CHECK: %d thing(s) need a look." % bad, "fix the first x line; references/set-up-the-company-computer.md says how."
+    return 0, "SELF-CHECK: everything holds.", None
+
+
+def v_login_probe(lay, a):
+    """The bots' Claude login, through claude-bot, as the bot user, one word from haiku. The run is
+    stream-json, so its rate_limit_event is kept as a usage reading in the
+    state folder: this runs as root, which never writes in the bot user's home."""
+    bot = lay["users"]["bot"]
+    claude_bot = os.path.join(HERE, "claude-bot")
+    code, so, se = C.as_user(lay, bot, [claude_bot, "-p", "Reply with the single word ok", "--model", "haiku",
+                                        "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--tools", ""],
+                             timeout=120)
+    res = {}
+    for line in (so or "").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            res = ev
+    text = "%s %s %s" % (res.get("result", ""), se, "" if res else so)
+    bots_ok = code == 0 and res.get("is_error") is False
+    reading = C.reading_from_stream(so)
+    if reading:
+        C.write_json(os.path.join(lay["paths"]["state"], C.RATE["file"]), reading, mode=0o644)
+    if bots_ok:
+        print("  + the bots' Claude login answers")
+    elif AUTH_ERROR.search(text):
+        print("  x the bots' Claude login was refused: the setup-token is cut, expired or revoked; "
+              "make a new one with `claude setup-token`")
+    else:
+        print("  x the bots' Claude login did not answer (exit %s)" % code)
+    if reading:
+        w = ((reading.get("windows") or {}).get("seven_day") or {}).get("utilization")
+        print("  + its run gave a usage reading (rate_limit_event): weekly %s" % (
+            "%s%%" % round(100.0 * w, 1) if isinstance(w, (int, float)) else "not given"))
+    elif bots_ok:
+        print("  - its run gave no rate_limit_event, so no usage reading was kept")
+    if not bots_ok:
+        return 6, "LOGIN PROBE: the bots cannot reach Claude.", \
+            "the owner makes a new setup-token (`claude setup-token`) and installs it: sudo bcos-fixed install-key " \
+            "--service claude --account setup-token. Never log in by hand over SSH: a remote probe there reads no login."
+    if not reading:
+        return 0, "LOGIN PROBE: the bots' Claude login answers.", None
+    return beat_for(lay, reading)
+
+
+# login-probe asks the heartbeat for one beat right after it keeps its reading, and waits
+# for that beat, so the reading is in Machine Health when login-probe returns, on either Lark plan (the free plan
+# beats every 600 seconds). Polled every POLL_SECONDS, up to BEAT_WAIT_SECONDS.
+BEAT_WAIT_SECONDS = 60
+POLL_SECONDS = 2
+
+
+def beat_for(lay, reading):
+    """One beat of the heartbeat for the probe's reading -> (exit, result line, Next). `launchctl kickstart`
+    without -k starts the heartbeat now and never a second one beside a beat already running, as resend-stuck
+    starts a machine. The heartbeat's own record of its last beat (heartbeat.json) says whether the reading
+    was copied. Only a beat that did not reach Lark needs a look; a beat that did not come in time is said,
+    with when the next one carries it."""
+    every = heartbeat_every(lay)
+    accept_line = "sudo %s run" % os.path.join(lay["paths"]["fixed"], "accept")
+    if C.read_route(lay)["api_key"]:
+        print("  - the API key switch is on: Machine Health carries the key's spend from the cost file, not this reading")
+        return 0, "LOGIN PROBE: the bots' Claude login answers.", None
+    label = C.HEARTBEAT_LABEL
+    code, out = launchctl(lay, "print", "system/%s" % label)
+    if code != 0:
+        acc = C.read_json(os.path.join(lay["paths"]["state"], "acceptance.json"), {}) or {}
+        stopped, started = acc.get("heartbeat_stopped_at"), acc.get("heartbeat_started_at")
+        why = ("it was stopped by accept stop-heartbeat at %s" % stopped) if stopped and (not started or str(started) < str(stopped)) \
+            else "launchd does not have it loaded"
+        print("  - the heartbeat is stopped (%s), so no beat was asked for and nothing copied the reading" % why)
+        return 0, "LOGIN PROBE: the bots' Claude login answers; its usage reading is not in Machine Health: the heartbeat is stopped.", \
+            "sudo %s start-heartbeat: its first beat carries the reading; then %s" % (os.path.join(lay["paths"]["fixed"], "accept"), accept_line)
+    asked = C.now()
+    code, out = launchctl(lay, "kickstart", "system/%s" % label)
+    if code != 0:
+        print("  x launchd did not start the heartbeat (exit %s)" % code)
+        return 0, "LOGIN PROBE: the bots' Claude login answers; no beat was asked for (launchd exit %s)." % code, \
+            "the next beat, within %d seconds, will carry the reading; then %s" % (every, accept_line)
+    hb_path = os.path.join(lay["paths"]["bot_state"], "heartbeat.json")
+    want = C.epoch_of(reading.get("at"))
+    sleep = lay["bins"].get("sleep") or "/bin/sleep"
+    deadline = asked.timestamp() + BEAT_WAIT_SECONDS
+    hb = {}
+    for _ in range(BEAT_WAIT_SECONDS // POLL_SECONDS + 1):
+        hb = C.read_json(hb_path, {}) or {}
+        at = C.epoch_of(hb.get("at"))
+        if at is not None and at >= asked.timestamp() - 1:
+            if hb.get("lark_ok_at") and C.epoch_of(hb.get("usage_at")) == want:
+                print("  + the heartbeat beat once for it (asked at %s)" % C.iso(asked))
+                return 0, "LOGIN PROBE: the bots' Claude login answers; its usage reading was copied into Machine Health by " \
+                    "the beat at %s." % hb.get("lark_ok_at"), None
+            if hb.get("lark_error"):
+                print("  x the beat at %s did not reach Machine Health: %s" % (hb.get("at"), hb["lark_error"]))
+                return 6, "LOGIN PROBE: the bots' Claude login answers, but the beat at %s did not reach Machine Health." % hb.get("at"), \
+                    "sudo bcos-fixed status and sudo bcos-fixed logs for the heartbeat's words; the next beat, within %d " \
+                    "seconds, tries again; then %s" % (every, accept_line)
+        if C.now().timestamp() >= deadline:
+            break
+        C.run([sleep, str(POLL_SECONDS)], timeout=POLL_SECONDS + 30)
+    print("  - the beat asked for at %s did not come within %d seconds (the last beat: %s)" % (
+        C.iso(asked), BEAT_WAIT_SECONDS, hb.get("at") or "none yet"))
+    return 0, "LOGIN PROBE: the bots' Claude login answers; its usage reading is not in Machine Health yet.", \
+        "the next beat, within %d seconds, will carry it; then %s" % (every, accept_line)
+
+
+def v_resend_stuck(lay, a):
+    m = C.machine_by_name(lay, a.target)
+    if m["kind"] in ("pipe", "backup"):
+        code, out = launchctl(lay, "kickstart", "system/%s" % m["label"])
+        if code != 0:
+            return 3, "FAILED: launchd did not start '%s' (exit %s)." % (m["name"], code), "sudo bcos-fixed status"
+        if m["kind"] == "backup":
+            # the backup keeps its own due rule, so a start is not a copy (a live test saw it skip)
+            hours = due_hours(m)
+            return 0, "STARTED: '%s'. It backs up only if its last good backup is %s old; a newer one makes it skip " \
+                "(the backup's own rule), and an INCOMPLETE one never counts as good." % (
+                    m["name"], "%s hours or more" % hours if hours else "old enough by its own rule"), \
+                "sudo bcos-fixed logs %s in a few minutes: SKIPPED or BACKED UP" % json.dumps(m["name"], ensure_ascii=False)
+        return 0, "SENT AGAIN: '%s' runs now; it reads its table before it writes, so nothing is written twice." % m["name"], \
+            "sudo bcos-fixed status in a few minutes"
+    if m["kind"] == "watcher":
+        return 0, "NOTHING TO SEND: a Watcher keeps every unwritten row on its card.", \
+            "the Confirmer presses the card again for a row that says 'not written'; a row that says 'written, " \
+            "read-back does not match' is looked at in the table first, never pressed again."
+    if m["kind"] == "gate-bot":
+        return 0, "NOTHING TO SEND: a Gate bot keeps every unwritten item on its card, and every waiting approval in Requests.", \
+            "the person presses their card again; an approval waits on its Approver's card until it is pressed or expires."
+    return 2, "FAILED: '%s' is a %s; nothing to send again." % (m["name"], m["kind"]), "sudo bcos-fixed status"
+
+
+def due_hours(m):
+    """The backup's --if-due hours, from its installed plist, or None."""
+    try:
+        with open(m["plist"], "rb") as fh:
+            args = plistlib.load(fh).get("ProgramArguments") or []
+        return args[args.index("--if-due") + 1]
+    except (OSError, ValueError, IndexError, plistlib.InvalidFileException):
+        return None
+
+
+# Where each installed fixed script comes from in the breakthrough-company-os repo (company_computer.py's
+# FIXED_FILES and FIXED_FROM): the fixed/ folder, and the route switch's rules from shared/.
+REPO_FIXED = "breakthrough-company-os/scripts/company-computer/fixed"
+REPO_FROM = {"claude-route.json": "breakthrough-company-os/scripts/shared/claude-route.json"}
+
+
+def fixed_changes(lay, r):
+    """The fixed scripts the fetched version (FETCH_HEAD) would change, by name: a file in the repo's fixed/ that
+    differs from the installed one or is not installed, and the route rules. Read as the bot user, never run."""
+    bot, git = lay["users"]["bot"], bins(lay, "git")
+    code, so, se = C.as_user(lay, bot, [git, "-C", r["path"], "ls-tree", "FETCH_HEAD", REPO_FIXED + "/"])
+    if code != 0:
+        return ["(the new version's fixed scripts could not be listed)"]
+    want = {}
+    for line in so.splitlines():
+        meta, _, path = line.partition("\t")
+        if meta.split()[1:2] == ["blob"] and not path.endswith(".pyc"):
+            want[os.path.basename(path)] = path
+    want.update(REPO_FROM)
+    changed = []
+    for name, path in sorted(want.items()):
+        code, new, se = C.as_user(lay, bot, [git, "-C", r["path"], "show", "FETCH_HEAD:%s" % path])
+        try:
+            with open(os.path.join(lay["paths"]["fixed"], name)) as fh:
+                old = fh.read()
+        except OSError:
+            old = None
+        if code != 0 or old != new:
+            changed.append(name)
+    return changed
+
+
+def v_apply_update(lay, a):
+    bot = lay["users"]["bot"]
+    git = bins(lay, "git")
+    moved = []
+    # first every repo is checked and fetched, and the fixed scripts compared, so a refusal changes nothing
+    for r in lay.get("repos", []):
+        code, so, se = C.as_user(lay, bot, [git, "-C", r["path"], "remote", "get-url", "origin"])
+        if code != 0 or so.strip() != r["url"]:
+            return 2, "FAILED: %s's origin is not %s; nothing was updated." % (r["path"], r["url"]), \
+                "the company machine admin account looks at it: only the repo's own origin may change the code."
+        code, so, se = C.as_user(lay, bot, [git, "-C", r["path"], "status", "--porcelain"])
+        if code != 0 or so.strip():
+            return 2, "FAILED: %s has local changes; code on this computer is never edited by hand." % r["path"], \
+                "the company machine admin account looks at the changes and removes them."
+        code, so, se = C.as_user(lay, bot, [git, "-C", r["path"], "fetch", "--quiet", "origin", r["branch"]], timeout=300)
+        if code != 0:
+            return 3, "FAILED: %s could not fetch from its origin (exit %s)." % (r["name"], code), \
+                "check this computer's internet connection, then run apply-update again."
+        if r.get("name") == "breakthrough-company-os":
+            changed = fixed_changes(lay, r)
+            if changed:
+                return 2, "NEEDS THE ADMIN: the new version changes the fixed scripts (%s), which only the company machine " \
+                    "admin account installs. Nothing was updated." % ", ".join(changed), \
+                    "the company machine admin account, at this computer: write-install from their own copy of the skill at " \
+                    "the new version, then sudo sh install.sh (references/set-up-the-company-computer.md, Part 2); after " \
+                    "that, sudo bcos-fixed apply-update again."
+    for r in lay.get("repos", []):
+        _c, before, _e = C.as_user(lay, bot, [git, "-C", r["path"], "rev-parse", "HEAD"])
+        code, so, se = C.as_user(lay, bot, [git, "-C", r["path"], "merge", "--ff-only", "FETCH_HEAD"])
+        if code != 0:
+            return 3, "FAILED: %s's new version does not follow the one here; nothing was changed." % r["name"], \
+                "the company machine admin account looks at it."
+        _c, after, _e = C.as_user(lay, bot, [git, "-C", r["path"], "rev-parse", "HEAD"])
+        if before.strip() != after.strip():
+            moved.append("%s %s -> %s" % (r["name"], before.strip()[:7], after.strip()[:7]))
+    if not moved:
+        return 0, "UP TO DATE: no repo has a new version.", None
+    for m in lay.get("machines", []):
+        if m.get("prepare"):
+            code, so, se = C.as_user(lay, bot, m["prepare"], timeout=180)
+            if code != 0:
+                return 3, "FAILED: '%s' did not take the new version (exit %s): %s" % (m["name"], code, C.first_line(so)), \
+                    "sudo bcos-fixed self-check"
+    stopped = paused(lay)
+    for m in lay.get("machines", []):
+        if m["name"] not in stopped:
+            launchctl(lay, "kickstart", "-k", "system/%s" % m["label"])
+    # the acceptance's automatic lines, again, and its one line
+    code, so, se = C.run([os.path.join(HERE, "accept"), "run", "--one-line"], timeout=900)
+    print(([x for x in (so or "").splitlines() if x.startswith("Acceptance:")] or
+           ["Acceptance: its automatic checks did not answer (exit %s)" % code])[-1])
+    return 0, "UPDATED: %s; every machine took it and was restarted." % "; ".join(moved), "sudo bcos-fixed self-check"
+
+
+def v_install_key(lay, a):
+    if not (NAME.match(a.service or "") and NAME.match(a.account or "")):
+        return 2, "FAILED: --service and --account are plain names (letters, digits, . _ -).", None
+    if sys.stdin.isatty():
+        # under `| tee` getpass could not turn echo off and fell back to an echoing read
+        # (GetPassWarning). That fallback is refused before anything is read.
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                value = getpass.getpass("Paste the key for %s / %s (it does not show), then Return: " % (a.service, a.account))
+        except getpass.GetPassWarning:
+            return 2, "FAILED: this terminal cannot hide what you type, so the key was not asked for; nothing was written.", \
+                "run install-key again on its own line, with no pipe after it (no `| tee`), in a normal Terminal window."
+    else:
+        value = sys.stdin.readline()
+    value = value.strip()
+    if not value or len(value) > 4096 or any(ch.isspace() for ch in value):
+        return 2, "FAILED: that is not one key (empty, too long, or it has spaces in it); nothing was written.", \
+            "run install-key again and paste only the key."
+    if (a.service, a.account) == (SETUP_TOKEN["service"], SETUP_TOKEN["account"]) and \
+            (len(value) != SETUP_TOKEN["length"] or not value.startswith(SETUP_TOKEN["prefix"])):
+        n = len(value)
+        value = None
+        return 2, "FAILED: this is not a whole setup-token (it is %d characters, a setup-token is %d); paste it again. " \
+            "Nothing was written." % (n, SETUP_TOKEN["length"]), \
+            "run `claude setup-token` again if you need to, copy the whole token as one line (a narrow window may " \
+            "wrap or cut it), then: sudo bcos-fixed install-key --service claude --account setup-token"
+    folder = os.path.join(lay["paths"]["keys"], a.service)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, a.account)
+    tmp = "%s.tmp-%d" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(value + "\n")
+    owner = "%s:%s" % (lay["users"]["bot"], lay["users"].get("bot_group", "staff"))
+    for p in (folder, tmp):
+        code, so, se = C.run([bins(lay, "chown"), owner, p])
+        if code != 0:
+            os.unlink(tmp)
+            return 3, "FAILED: the key file could not be given to the bot user; nothing was written.", \
+                "run it again with sudo."
+    os.chmod(folder, 0o700)
+    os.replace(tmp, path)
+    value = None
+    return 0, "INSTALLED: %s / %s. It is not shown and cannot be read back here." % (a.service, a.account), \
+        "sudo bcos-fixed restart all (a running machine reads its key when it starts)"
+
+
+def v_logs(lay, a):
+    m = C.machine_by_name(lay, a.target)
+    try:
+        lines = max(1, min(int(a.lines or 50), 2000))
+    except ValueError:
+        return 2, "FAILED: --lines is a number.", "sudo bcos-fixed logs %s --lines 50" % json.dumps(m["name"], ensure_ascii=False)
+    for path in m.get("logs", []):
+        print("== %s" % path)
+        try:
+            with open(path, errors="replace") as fh:
+                tail = fh.readlines()[-lines:]
+            sys.stdout.write("".join(tail))
+        except OSError as exc:
+            print("(cannot read: %s)" % exc.__class__.__name__)
+    return 0, "LOGS: %s." % m["name"], None
+
+
+# [doors: who can come in as the maintenance account]
+
+KEY_TYPES = re.compile(r"^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-[a-z0-9-]+|sk-(ssh-ed25519|ecdsa-sha2-[a-z0-9-]+)@openssh\.com)$")
+
+
+def key_lines(path):
+    """[(type, SHA256 fingerprint, comment)] of an authorized_keys file, as ssh-keygen -l prints them; the key itself
+    is never printed."""
+    import base64
+    import hashlib
+    out = []
+    try:
+        with open(path, errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        parts = line.strip().split()
+        if not parts or parts[0].startswith("#"):
+            continue
+        at = next((i for i, x in enumerate(parts) if KEY_TYPES.match(x)), None)
+        if at is None or at + 1 >= len(parts):
+            out.append(("unreadable line", None, ""))
+            continue
+        try:
+            blob = base64.b64decode(parts[at + 1], validate=True)
+            fp = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+        except ValueError:
+            fp = None
+        out.append((parts[at], fp, " ".join(parts[at + 2:])[:80]))
+    return out
+
+
+def password_set(lay, user):
+    """The day the account's password was last set (dscl's accountPolicyData passwordLastSetTime), or None."""
+    code, so, se = C.run([bins(lay, "dscl"), ".", "-read", "/Users/%s" % user, "accountPolicyData"])
+    text = so or ""
+    start = text.find("<?xml")
+    if code != 0 or start < 0:
+        return None
+    try:
+        t = plistlib.loads(text[start:].encode("utf-8")).get("passwordLastSetTime")
+        import datetime
+        return datetime.datetime.fromtimestamp(float(t)).astimezone()
+    except (ValueError, TypeError, OverflowError, plistlib.InvalidFileException):
+        return None
+
+
+def v_doors(lay, a):
+    """Read only: the maintenance account's SSH keys and when its password was last set. After a Super Admin
+    changes, passing is one key (the new Super Admin's) and today's date."""
+    user = lay["users"]["maintenance"]
+    home = os.path.join(os.path.dirname(lay["homes"]["bot"]), user)
+    keys = key_lines(os.path.join(home, ".ssh", "authorized_keys"))
+    if keys is None:
+        print("SSH keys: none (%s has no authorized_keys)" % user)
+        keys = []
+    else:
+        print("SSH keys: %d" % len(keys))
+        for kind, fp, comment in keys:
+            print("  %s %s%s" % (fp or "(not a key line ssh reads)", kind, ("  " + comment) if comment else ""))
+    when = password_set(lay, user)
+    today = C.now().date()
+    print("Password last set: %s" % (when.date().isoformat() if when else "unknown (dscl gave no date)"))
+    bad = []
+    if len(keys) != 1:
+        bad.append("%d SSH keys, not one" % len(keys))
+    if not when or when.date() != today:
+        bad.append("the password was not set today")
+    if bad:
+        return 6, "DOORS: needs a look: %s." % "; ".join(bad), \
+            "after a Super Admin changes, the admin account at this computer leaves only the new Super Admin's key in " \
+            "%s and sets a new maintenance password (references/super-admin.md, Part 6), then runs doors again." % \
+            os.path.join(home, ".ssh", "authorized_keys")
+    return 0, "DOORS: one SSH key, and the password was set today.", \
+        "restart the computer once and unlock it with the new password (./maint unlock); the doors are done when " \
+        "every machine is back (./maint status)."
+
+
+VERBS = {"status": v_status, "restart": v_restart, "pause": v_pause, "resume": v_resume, "self-check": v_self_check,
+         "login-probe": v_login_probe, "resend-stuck": v_resend_stuck, "apply-update": v_apply_update,
+         "install-key": v_install_key, "logs": v_logs, "doors": v_doors}
+TARGETED = ("restart", "pause", "resume", "resend-stuck", "logs")
+
+
+class Args:
+    pass
+
+
+def parse(argv):
+    a = Args()
+    if not argv or argv[0] not in VERBS:
+        return None
+    a.verb, rest = argv[0], argv[1:]
+    a.target = a.service = a.account = a.lines = None
+    a.json = False
+    while rest:
+        x = rest.pop(0)
+        if x == "--json" and a.verb == "status":
+            a.json = True
+        elif x in ("--service", "--account", "--lines") and rest:
+            setattr(a, x[2:], rest.pop(0))
+        elif a.target is None and not x.startswith("--"):
+            a.target = x
+        else:
+            return None
+    if (a.verb in TARGETED) != (a.target is not None):
+        return None
+    return a
+
+
+def main(argv):
+    a = parse(argv)
+    if a is None:
+        say("FAILED: usage: bcos-fixed %s" % " | ".join(VERBS), "sudo bcos-fixed status")
+        return 2
+    try:
+        lay = C.load_layout()
+        if os.geteuid() != 0 and not lay.get("test_mode"):
+            raise C.Stop(2, "FAILED: the fixed scripts run as root.", "sudo bcos-fixed %s" % " ".join(argv))
+        code, line, nxt = VERBS[a.verb](lay, a)
+    except C.Stop as stop:
+        lay = locals().get("lay")
+        code, line, nxt = stop.code, stop.line, stop.nxt
+    if line is not None:
+        say(line, nxt)
+    try:
+        if lay:
+            with open(os.path.join(lay["paths"]["state"], "fixed.log"), "a") as fh:
+                fh.write("%s %s %s %s exit=%s\n" % (C.iso(), os.environ.get("SUDO_USER") or getpass.getuser(), a.verb,
+                                                    json.dumps(a.target or a.service or "", ensure_ascii=False), code))
+    except OSError:
+        pass
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

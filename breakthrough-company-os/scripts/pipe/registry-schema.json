@@ -1,0 +1,1084 @@
+{
+  "schema_version": 1,
+  "about": [
+    "The single source of the registry's columns. This file is the whole contract between my-second-brain and breakthrough-company-os: a machine reads it, reads the 'Schema version' cell in the registry Base, and refuses to start when the two differ.",
+    "Change a column here and nowhere else. schema_version 1 is the released schema: from here on, any change to a column name, type or select option bumps it. registry.py and org.py build tables from this file; registry-accept.py, org-accept.py and the SOP scripts read it; nothing hand-types a column name.",
+    "Each field's 'lark' object is the exact payload handed to `lark-cli base +field-create`. Its description is written into the Lark field too, because a field description is the only thing a person renaming the column in Lark sees. `check` names a live description that differs from this file and `registry.py refresh-descriptions` rewrites it; a description change needs no schema_version bump.",
+    "'owner_only' marks a column only the Chief may change. Lark enforces it only with advanced permissions (Pro); the free plan records the intent and nothing more.",
+    "'solo' says what a one-person company puts there. 'plan' names the items of the design plan the column comes from, for maintainers."
+  ],
+  "bases": {
+    "registry": {
+      "name_suffix": "Registry",
+      "holds": "Registry Info, Table Registry, and later Machine Registry, Brain Registry and Staff Roster. Never any business data, never a Request, never a heartbeat (those live in Operations).",
+      "plan": "data-hub v3 decision, item 10; T3"
+    },
+    "data_hub": {
+      "name_suffix": "Data Hub",
+      "holds": "Every data table. Never a registry table.",
+      "plan": "T3",
+      "note": "Lark creates a Base with one default table. registry.py leaves it alone; Station 6 removes it once the first real table exists."
+    },
+    "intake": {
+      "name_suffix": "Intake",
+      "holds": "Intake Tables only: rows people send in through a Lark form, for a Watcher to turn into Data Hub records. Never a source of truth, so never backed up; never a registry table, never a Data Hub table.",
+      "created": "the day the first Watcher that reads an Intake Table is installed, by `registry.py add-intake`; never before",
+      "plan": "U40 (5): a third Base, closed like the other two (link sharing, external access, re-sharing, copying), with only its forms facing out. A Watcher's app is given edit on it and never the Data Hub."
+    },
+    "operations": {
+      "name_suffix": "Operations",
+      "holds": "Requests and Machine Health (operations_tables), and Sharing Sweeps (the Chief's own sweep log), nothing else: never a registry table, never a Data Hub table, never an Intake Table.",
+      "created": "when the company goes organization, by `org.py add-operations`, which also builds its tables; never in solo",
+      "writers": "Machines write it under their own app identity: a Gate bot, the Support bot and the Auditor are given edit on it (`org.py share-to-app`), and so is each company computer's heartbeat app, for its own Machine Health row and nothing else (`--kind Heartbeat`: edit here, never the registry, the Data Hub or Intake); a Pipe, a Watcher and a Remote Port never are. The backup's app (`--kind Backup`) is given view here, beside view on the registry and full access on the Data Hub, so it can read Requests and Sharing Sweeps each night; it can never write here, because its app holds only the five read scopes of backup_scopes. A person's Session writes it only through org.py verbs (request-raise, request-close), never by hand in Lark: the owner does not hand-edit it.",
+      "token": "Kept in the Chief's state file as operations_base and copied into each machine's own config at install and into a join ticket; never a registry column (Registry Info keeps its schema version, Data Hub and Lark plan cells).",
+      "backup": "Requests and Sharing Sweeps are born here and nowhere else, so the nightly backup exports both, keeps them in both backup places and reads them back, through the backup app's view share on this Base; Machine Health is overwritten at every heartbeat (every 600 seconds on Lark's free plan, every 60 on a paid plan) and is never backed up.",
+      "plan": "Q1: a fourth Base, because a Lark app is given a whole Base or nothing. In the registry Base a bot that files a Request could rewrite who approves money; in the Data Hub the Auditor would hold edit on every row. Closed like the other three (bases.sharing)."
+    },
+    "sharing": {
+      "about": "Set on each Base right after its own create, and read back. 'set' is the body of one `lark-cli drive permission.public patch` (drive v1); 'read_back' is what `drive +permission-get-setting` (drive v2) must then show. check names any Base where one of them is open.",
+      "set": {"link_share_entity": "closed", "external_access": false, "share_entity": "only_full_access", "security_entity": "only_full_access"},
+      "read_back": {"link_share_entity": "closed", "external_access_entity": "closed", "manage_collaborator_entity": "collaborator_full_access", "copy_entity": "only_full_access", "security_entity": "only_full_access"},
+      "words": {"link_share_entity": "link sharing", "external_access_entity": "external access (inviting people outside the company)", "manage_collaborator_entity": "re-sharing (who can add people)", "copy_entity": "making a copy", "security_entity": "downloading, exporting and printing"},
+      "plan": "data-hub v3 decision, item 6; S4 rewording; U28: link sharing closed, external access closed, re-sharing only by people with full access. U31: copy, download, export and print only by people with full access; drive v1 has one setting for these (security_entity), and v2 reads it back as copy_entity and security_entity. New Bases are born tenant_readable, external access open, re-sharing by anyone who can read."
+    }
+  },
+  "line_grammar": {
+    "action": "<verb> [<Table> [(<field or view>)]], the verbs allowed for the row's Kind (verbs_by_kind)",
+    "verbs": ["creates", "changes"],
+    "approval_line": "creates | changes [<field>], then at most one: when <formula checkbox column>",
+    "approval_fail_closed": true,
+    "notes": [
+      "Table Registry 'Approval' holds one approval_line per line, the table being the row itself. A <field> must be a real column of the Data Hub table that row's Table ID names; any, all, *, a list of fields, empty brackets, or a field that cannot be checked because Table ID is blank are all bad lines. 'changes' with no field means any field. A line that is neither makes the table need approval for every write until it is fixed: reading it as 'no approval' would loosen the baseline without anyone seeing.",
+      "An approval_line may end with one condition, 'when <column>', and then applies only to rows where that column is true. The column must be a formula of that table that reads true or false (outermost AND, OR, NOT, an IS... test or a comparison, reading the row's columns); a missing column, any other kind, a checkbox a person ticks, a formula whose every input is such a checkbox, a formula returning anything else, and two conditions on one line are bad lines and fail closed. The condition narrows a must-approve write to the rows that matter (the floor of what must be approved stays): it never switches the category off.",
+      "Machine Registry 'Actions' holds one action per line. A line that does not read grants nothing and is reported: a machine does only what is written. Which verbs a row may use depends on its Kind (verbs_by_kind): a Pipe creates and changes Mirror rows, a Watcher only creates Source rows, a Gate bot uses the seven verbs of gate_menu, and a Support bot, an Auditor or a Remote Port has no Actions at all (what they do is fixed by their kind).",
+      "A Gate bot's Actions are its menu: each installed Gate bot turns on only the items its purpose needs, one line per item, and an item with no line is off. The seven verbs and what each takes are in gate_menu; 'answers', 'suggests' and 'reports' take nothing after the verb; 'creates' and 'reads' take a table; 'changes' takes a table and an optional field in brackets, as for a Pipe; 'shows' takes a table and the name of one of its saved views in brackets, which is required. Every table a Gate bot names is a Data Hub table in the Table Registry; it creates and changes Source tables only, never a Mirror. It reads and writes as the person talking to it, so Lark still stops it at what that person may do."
+    ],
+    "gate_menu": [
+      {"verb": "answers", "takes": "nothing", "item": "answer from the wiki with its source", "line": "answers", "plan": "Q6; B (the group it lives in sets the audience)"},
+      {"verb": "creates", "takes": "table", "item": "add a record", "line": "creates <Table>", "plan": "Q6; D (a Confirmation Card to the speaker first; a second card to the approver when the Table Registry's Approval says so)"},
+      {"verb": "reads", "takes": "table", "item": "look up my own records", "line": "reads <Table>", "plan": "Q6; K (the speaker's own login, so only rows Lark lets them see)"},
+      {"verb": "changes", "takes": "table_field", "item": "raise a data CR", "line": "changes <Table> [(<field>)]", "plan": "Q6; K; U6 (a field the Table Registry's Approval covers goes to the approver as a Data CR in Requests; any other field is written on the speaker's own press)"},
+      {"verb": "suggests", "takes": "nothing", "item": "raise a knowledge CR", "line": "suggests", "plan": "Q6; D (a Requests row of kind Knowledge CR, in the speaker's own words, for the page's author)"},
+      {"verb": "reports", "takes": "nothing", "item": "report a problem", "line": "reports", "plan": "Q6; S6 (the button under each reply card; a Requests row of kind System problem for the Super Admin)"},
+      {"verb": "shows", "takes": "table_view", "item": "show a saved view", "line": "shows <Table> (<view>)", "plan": "Q6 (read-only, an existing view only, through the speaker's own login)"}
+    ],
+    "gate_free_plan": {
+      "about": "On Lark's free plan (go-organization.md check 5), or a plan not known, the bots that write as a staff member cannot be installed, because the staff roles in the Data Hub are a Pro feature. So route 19 does not offer the lines in `waits`, `registry.py register-machine` refuses them with `why`, and only the lines in `offers` go on a Gate bot's row. When the plan is Pro the owner says \"add the record lines\" and route 19's menu step runs again on the existing row.",
+      "plans": ["starter", "unknown"],
+      "offers": ["answers", "suggests", "reports"],
+      "waits": ["creates", "reads", "changes", "shows"],
+      "why": "On Lark's free plan a Gate bot cannot add, look up, change or show records: those lines act as the staff member in the Data Hub, which needs the staff roles, a Pro feature, so they wait for Pro; until then it answers from the wiki, takes knowledge change requests and reports problems.",
+      "menu_line": {
+        "about": "The short form of `why` a Gate bot's menu says on these plans: every menu card it sends (the bare @mention and the none-matched one) carries this one line when at least one of its row's lines waits, {what} filled with those lines, grouped by item. Never a share: the Data Hub is not shared with staff on the free plan (go-organization check 5). On Pro, or when nothing waits, the card carries no such line.",
+        "en": "Waits for Pro: {what}. These act as you in the Data Hub, which needs Lark's staff roles (a Pro feature), and the company's Lark plan is not Pro yet.",
+        "zh": "要等 Pro 才能用: {what}。这几项要用你的身份进 Data Hub, 需要 Lark 的员工角色 (Pro 的功能), 公司的 Lark 方案还不是 Pro。"
+      }
+    },
+    "verbs_by_kind": {
+      "Pipe": ["creates", "changes"],
+      "Watcher": ["creates"],
+      "Gate bot": ["answers", "creates", "reads", "changes", "suggests", "reports", "shows"],
+      "Support bot": [],
+      "Auditor": [],
+      "Remote Port": []
+    },
+    "bracket_rule": {
+      "rule": "The one shared list of Actions line cases both halves' tests run. In '<verb> <Table> (<Field>)' the table is the longest registered table name the text after the verb starts with (names compared with runs of spaces squashed and case folded, and the name must end where the line ends, or at a space or a '('); the field is everything between the next '(' and the line's final ')', and its own brackets must pair, or the line does not read. A line no registered name starts: the field is the bracket group that closes the line, matched from the end. Every case runs against tables, the registered names. table is the name as written in the line, squashed; field null means no field; reads false means the line does not read (it grants nothing); why says what the case proves. my-second-brain's registry.py (split_table_field) and breakthrough-company-os's line readers both apply this rule and run every case here, read from this schema (breakthrough-company-os reads its synced copy). The cases are both repos' own, merged into one list.",
+      "tables": ["ZZ-TEST-HCOS-ACC23 Orders", "ZZ-TEST-HCOS-ACC23 Payments", "Orders", "Orders (2024)", "Orders Archive", "Sales Order"],
+      "cases": [
+        {"line": "changes ZZ-TEST-HCOS-ACC23 Payments (Amount (RM))", "reads": true, "table": "ZZ-TEST-HCOS-ACC23 Payments", "field": "Amount (RM)", "why": "a line seen on a real tenant: a field whose name holds brackets"},
+        {"line": "changes ZZ-TEST-HCOS-ACC23 Payments", "reads": true, "table": "ZZ-TEST-HCOS-ACC23 Payments", "field": null, "why": "no field: the whole table"},
+        {"line": "changes   zz-test-hcos-acc23   payments (Amount (RM))", "reads": true, "table": "zz-test-hcos-acc23 payments", "field": "Amount (RM)", "why": "spaces squashed, case folded for the match"},
+        {"line": "changes Orders (2024) (amount)", "reads": true, "table": "Orders (2024)", "field": "amount", "why": "a registered name that holds brackets wins as the longest"},
+        {"line": "changes Orders (Status)", "reads": true, "table": "Orders", "field": "Status", "why": "'Orders (2024)' does not start this line, 'Orders' does"},
+        {"line": "changes Orders Archive (Status)", "reads": true, "table": "Orders Archive", "field": "Status", "why": "the longer of two names that both start the line"},
+        {"line": "changes Sales Order (Amount (RM))", "reads": true, "table": "Sales Order", "field": "Amount (RM)", "why": "my-second-brain's documented example"},
+        {"line": "changes Customers (Credit (RM))", "reads": true, "table": "Customers", "field": "Credit (RM)", "why": "no registered name starts the line: the closing bracket group, matched from the end"},
+        {"line": "changes Customers", "reads": true, "table": "Customers", "field": null, "why": "no registered name, no field"},
+        {"line": "changes Orders ()", "reads": false, "why": "empty brackets name no field"},
+        {"line": "changes Orders (Status", "reads": false, "why": "no final ')'"},
+        {"line": "changes ZZ-TEST-HCOS-ACC23 Payments (Amount (RM)", "reads": false, "why": "the field's opening bracket is never closed by the line's final ')'"},
+        {"line": "changes Orders Status", "reads": false, "why": "a registered name starts the line and what follows is not a field in brackets"},
+        {"line": "changes", "reads": false, "why": "no table"},
+        {"line": "changes Orders (2024)", "reads": true, "table": "Orders (2024)", "field": null, "why": "a registered name that holds brackets is the table, not a table 'Orders' with the field '2024'"},
+        {"line": "changes  orders  (Status)", "reads": true, "table": "orders", "field": "Status", "why": "spaces squashed and case folded, 'Orders (2024)' does not start the line"},
+        {"line": "creates ZZ-TEST-HCOS-ACC23 Payments", "reads": true, "table": "ZZ-TEST-HCOS-ACC23 Payments", "field": null, "why": "another verb takes the same table rule"},
+        {"line": "changes ZZ-TEST-HCOS-ACC23 Payments Amount (RM)", "reads": false, "why": "the field's name is outside brackets"},
+        {"line": "changes Orders (A)) ((B)", "reads": false, "why": "the counts match, but the field's own brackets do not pair in order"}
+      ]
+    },
+    "plan": "U14; L; U23; U26; Q6 (all seven menu items, one Gate bot per purpose)"
+  },
+  "registry_info": {
+    "table_name": "Registry Info",
+    "created": "with the registry Base (Station 5)",
+    "rows": "exactly one",
+    "plan": "two repos decision, item 4 (one schema version cell, read first by every machine)",
+    "fields": [
+      {
+        "name": "Schema version",
+        "solo": "written by registry.py",
+        "lark": {"name": "Schema version", "type": "number", "style": {"type": "plain", "precision": 0}, "description": "The registry's column layout version. Every machine reads this first and refuses to start when it does not match its own copy of registry-schema.json. Written only by registry.py."}
+      },
+      {
+        "name": "Data Hub base",
+        "solo": "written by registry.py",
+        "lark": {"name": "Data Hub base", "type": "text", "description": "Base token of the Data Hub this registry describes. Table Registry rows name tables inside it. Written only by registry.py."}
+      },
+      {
+        "name": "Lark plan",
+        "solo": "written by registry.py (create --plan, then `plan --set`)",
+        "plan": "go-organization check 5",
+        "lark": {"name": "Lark plan", "type": "select", "multiple": false, "options": [{"name": "starter", "hue": "Gray"}, {"name": "pro", "hue": "Green"}, {"name": "enterprise", "hue": "Blue"}, {"name": "unknown", "hue": "Orange"}], "description": "The company's Lark plan, as bootstrap-progress lark_plan: holds it: starter, pro, enterprise or unknown. A machine reads it here; empty reads as unknown. On starter or unknown a Gate bot ignores a row's creates, reads, changes and shows lines (they need the staff roles, a Pro feature). Written only by registry.py: Station 5 and go-organization run `registry.py plan --set` when the plan is learned or changes."}
+      }
+    ]
+  },
+  "registries": {
+    "table": {
+      "table_name": "Table Registry",
+      "created": "Station 5, from solo day one, with every column below (solo leaves the company columns empty)",
+      "plan": "J2; T3; T8; T9; T10; G; M; U9; U14; Q13",
+      "fields": [
+        {
+          "name": "Table",
+          "solo": "filled",
+          "plan": "T3; T9",
+          "lark": {"name": "Table", "type": "text", "description": "The table's name in the Data Hub. SOPs name tables by this name only; a rename in Lark is caught by the weekly check."}
+        },
+        {
+          "name": "Table ID",
+          "solo": "filled",
+          "plan": "T3",
+          "lark": {"name": "Table ID", "type": "text", "description": "The table's ID (tbl...) in the Data Hub. Survives a rename; scripts match on it."}
+        },
+        {
+          "name": "Role",
+          "solo": "filled",
+          "plan": "J2; Glossary Mirror",
+          "lark": {"name": "Role", "type": "select", "multiple": false, "options": [{"name": "Source", "hue": "Green"}, {"name": "Mirror", "hue": "Gray"}], "description": "Source: records are born in this table. Mirror: a read-only copy of records born in other software, filled by a Pipe."}
+        },
+        {
+          "name": "Source system",
+          "solo": "filled for Mirror tables",
+          "plan": "J2",
+          "lark": {"name": "Source system", "type": "text", "description": "Mirror tables only: the software the records are born in."}
+        },
+        {
+          "name": "Pipe",
+          "solo": "filled for Mirror tables",
+          "plan": "J2; Glossary Table Registry",
+          "lark": {"name": "Pipe", "type": "text", "description": "Mirror tables only: the Machine Registry name of the Pipe that fills it. The last sync time lives on each Mirror row, never here."}
+        },
+        {
+          "name": "Staff may read",
+          "solo": "empty",
+          "owner_only": true,
+          "plan": "Q13 (Gate bot ruling C0); K; U31",
+          "lark": {"name": "Staff may read", "type": "checkbox", "description": "Mirror tables only. Ticked by the Chief, one table at a time: the Staff role reads this Mirror, every row, read-only, and copying and downloading stay off. Blank: Staff have no access to it. Ticked on a Source table, the roles are not derived until it is cleared. Only the Chief changes this column."}
+        },
+        {
+          "name": "Approval",
+          "solo": "empty",
+          "owner_only": true,
+          "plan": "M; U14",
+          "lark": {"name": "Approval", "type": "text", "description": "Which writes need a manager's approval, one per line: 'creates' or 'changes <field>' ('changes' alone means any field), with at most one 'when <formula checkbox column>' at the end (only rows where it is true). Blank means none. A line the script cannot read makes the whole table need approval for every write until it is fixed. The baseline: an SOP step may be stricter, never looser. Only the Chief changes this column."}
+        },
+        {
+          "name": "Approver",
+          "solo": "empty",
+          "owner_only": true,
+          "plan": "G",
+          "lark": {"name": "Approver", "type": "user", "multiple": false, "description": "Who approves the writes listed in Approval. Required when Approval is not blank. Only the Chief changes this column."}
+        },
+        {
+          "name": "Backup approver",
+          "solo": "empty",
+          "owner_only": true,
+          "plan": "G",
+          "lark": {"name": "Backup approver", "type": "user", "multiple": false, "description": "Gets the approval at twice the overdue hours. Required when Approval is not blank: no gate opens without it. Only the Chief changes this column."}
+        },
+        {
+          "name": "Overdue hours",
+          "solo": "empty",
+          "owner_only": true,
+          "plan": "G",
+          "lark": {"name": "Overdue hours", "type": "number", "style": {"type": "plain", "precision": 0}, "description": "Hours before the approver is reminded; at twice this it goes to the backup approver. Never auto-approved. Only the Chief changes this column."}
+        },
+        {
+          "name": "Data Owner",
+          "solo": "the Chief",
+          "plan": "T8; Glossary Data Owner",
+          "lark": {"name": "Data Owner", "type": "user", "multiple": false, "description": "The person responsible for this table; change requests on it go to them."}
+        },
+        {
+          "name": "Backup",
+          "solo": "ticked for Source tables",
+          "plan": "H; J2; T7",
+          "lark": {"name": "Backup", "type": "checkbox", "description": "Ticked: the backup script exports this table (local copy plus an off-machine copy, read back). Source tables are backed up; Mirror tables are not."}
+        },
+        {
+          "name": "Row count",
+          "solo": "filled by script",
+          "plan": "T10; H",
+          "lark": {"name": "Row count", "type": "number", "style": {"type": "plain", "precision": 0}, "description": "Rows in the table when last counted by script. The command base warns at the start of a session when it nears the plan's per-table limit."}
+        }
+      ]
+    },
+    "machine": {
+      "table_name": "Machine Registry",
+      "created": "the day the first machine (Pipe, Watcher or Remote Port) is installed, by `registry.py add-registry machine`; never before. Run on a Machine Registry built before a column joined, it adds the missing columns (Chat, Overdue hours, Wiki folders, App ID, Built by, Secret seen by) and nothing else.",
+      "plan": "U4; U15; Q3; Q6; I; L; Q; S4; S8; Super Admin draft (several machines); U37",
+      "fields": [
+        {
+          "name": "Name",
+          "plan": "U4; U5 naming",
+          "lark": {"name": "Name", "type": "text", "description": "The machine's name, by the naming rule: '<source software> pipe', '<Channel> watcher', the Gate bot's own name, '<人名> 的 Remote Port', written in the owner's own language, so 'Tan 的 Remote Port' or 'Tan's Remote Port'."}
+        },
+        {
+          "name": "Kind",
+          "plan": "U15; Q3",
+          "lark": {"name": "Kind", "type": "select", "multiple": false, "options": [{"name": "Pipe", "hue": "Blue"}, {"name": "Watcher", "hue": "Orange"}, {"name": "Gate bot", "hue": "Purple"}, {"name": "Support bot", "hue": "Gray"}, {"name": "Remote Port", "hue": "Green"}, {"name": "Auditor", "hue": "Red"}], "description": "Closed list of six. A new kind waits for a new repo version."}
+        },
+        {
+          "name": "What it does",
+          "plan": "U4",
+          "lark": {"name": "What it does", "type": "text", "description": "One sentence, in the owner's words."}
+        },
+        {
+          "name": "Source",
+          "plan": "U24",
+          "lark": {"name": "Source", "type": "text", "description": "Pipe: the software it copies from. Watcher: the Channel or Intake Table it listens to. Blank for other kinds."}
+        },
+        {
+          "name": "Route",
+          "plan": "U17; U24",
+          "lark": {"name": "Route", "type": "select", "multiple": false, "options": [{"name": "api"}, {"name": "auto-export"}, {"name": "manual-export"}], "description": "Pipe only: api (the Pipe pulls through the API on a schedule), auto-export (the software exports a file on a schedule, the Pipe picks it up), manual-export (a person exports once into a fixed folder, the Pipe takes over). Blank for other kinds."}
+        },
+        {
+          "name": "Actions",
+          "owner_only": true,
+          "plan": "L; S8",
+          "lark": {"name": "Actions", "type": "text", "description": "What this machine may do, one per line, verbs only from the factory menu for its Kind: a Pipe 'creates <Table>' and 'changes <Table> [(<field>)]'; a Watcher 'creates <Table>'; a Gate bot the items of its menu it has turned on ('answers', 'creates <Table>', 'reads <Table>', 'changes <Table> [(<field>)]', 'suggests', 'reports', 'shows <Table> (<view>)'). A Support bot, an Auditor and a Remote Port have none. Read by the machine at every start. Changed only by the Chief or the Super Admin."}
+        },
+        {
+          "name": "Chat",
+          "plan": "B (the group it lives in sets the audience); Q6 (one Gate bot per purpose)",
+          "lark": {"name": "Chat", "type": "text", "description": "Gate bot only: the chat ID (oc_...) of the one Lark group it lives in. That group sets who may hear its answers; it answers nowhere else, and two Gate bots never share a group. Blank for other kinds."}
+        },
+        {
+          "name": "Wiki folders",
+          "plan": "B; G; rulings C1",
+          "lark": {"name": "Wiki folders", "type": "text", "description": "Gate bot only: the wiki folders shared to its app, one per line: '<brain> | <audience> | <node token>' (the brain as in the Brain Registry, the audience in words such as All staff or Management). Written by registry.py set-wiki-folders, which shares each folder to the app as view and reads the share back; never typed by hand. The bot answers from pages under these folders only; a line that does not read is skipped and reported. Blank for other kinds."}
+        },
+        {
+          "name": "Key location",
+          "plan": "I; S4",
+          "lark": {"name": "Key location", "type": "text", "description": "Where its credentials live (which computer and OS account, which store). Never the key itself."}
+        },
+        {
+          "name": "Key account",
+          "plan": "I; S4; S8",
+          "lark": {"name": "Key account", "type": "text", "description": "Whose account the key hangs on (Lark app owner, or the source system account). The departure script lists these keys to reset."}
+        },
+        {
+          "name": "App ID",
+          "plan": "C; I; S8",
+          "lark": {"name": "App ID", "type": "text", "description": "The App ID (cli_...) of this machine's own Lark app, the app whose App Secret Key location names. Never the App Secret. Written by registry.py register-machine --app-id and read back; never typed by hand. Read where a verb needs the app without being told it: org.py share-to-lead finds the Auditor's app here. A Watcher's app serves its whole computer, so Watchers on one computer carry the same App ID. Blank on a row written before this column joined, until register-machine runs again with --app-id."}
+        },
+        {
+          "name": "Machine",
+          "plan": "Super Admin draft (several machines)",
+          "lark": {"name": "Machine", "type": "text", "description": "Which computer it runs on."}
+        },
+        {
+          "name": "Installed",
+          "plan": "U1; U4",
+          "lark": {"name": "Installed", "type": "datetime", "style": {"format": "yyyy-MM-dd"}, "description": "Install date. An SOP whose last_verified is older than this is reported as not walked since."}
+        },
+        {
+          "name": "Schedule",
+          "plan": "U37 (4); U32",
+          "lark": {"name": "Schedule", "type": "text", "description": "How often it runs, in plain words, as the owner said it on install day: a Pipe ('every 60 minutes', 'when a file is dropped, and hourly'), a Watcher's batch ('twice a day', 'every 20 drafts'). The schedule on the computer is made from the same answer."}
+        },
+        {
+          "name": "Removed on",
+          "plan": "U37 (4)",
+          "lark": {"name": "Removed on", "type": "datetime", "style": {"format": "yyyy-MM-dd"}, "description": "The day it was removed. The row is never deleted: it keeps the record of which key lived where. Every reader treats a dated row as removed: a Pipe refuses to run, and the Machinery Roster and built-state leave it out. Written only by registry.py remove-machine."}
+        },
+        {
+          "name": "Confirmer",
+          "plan": "Q; Glossary Confirmer; rulings C3",
+          "lark": {"name": "Confirmer", "type": "user", "multiple": false, "description": "Watcher (and a Pipe's change that needs a person): who gets the Confirmation Card and whose own Lark login writes the record when they press it. Only someone who can already add a row to every table it creates: the owner, or a manager given edit on those tables. For a Watcher, Staff never press (the Staff role adds and changes only its own rows). Not used by a Gate bot: its speaker presses their own card, and the table's Approver presses a Data CR's."}
+        },
+        {
+          "name": "Backup confirmer",
+          "plan": "Q",
+          "lark": {"name": "Backup confirmer", "type": "user", "multiple": false, "description": "Gets the same card at twice Overdue hours, under the same rule as the Confirmer; the first press wins. A company of one has none: the card then goes to the owner alone, is reminded once at Overdue hours, and expires at 7 days with one line naming how many rows and since when; nothing is ever written without a press."}
+        },
+        {
+          "name": "Overdue hours",
+          "plan": "U40 (6); G; Q",
+          "lark": {"name": "Overdue hours", "type": "number", "style": {"type": "plain", "precision": 0}, "description": "Watcher only: hours an unpressed card waits before the Confirmer is reminded once; at twice this the card also goes to the Backup confirmer; at 7 days its rows are marked expired and never written. Default 24."}
+        },
+        {
+          "name": "Built by",
+          "plan": "someone leaves (Built by, Secret seen by)",
+          "lark": {"name": "Built by", "type": "user", "multiple": false, "description": "Who registered this machine: written by registry.py register-machine (--built-by, the person running it by default) and read back; never typed by hand. The leaving checklist reads it."}
+        },
+        {
+          "name": "Secret seen by",
+          "plan": "someone leaves (Built by, Secret seen by)",
+          "lark": {"name": "Secret seen by", "type": "user", "multiple": true, "description": "Everyone who has typed this machine's App Secret: registry.py key-typed adds the person right after they type it, and reads the row back; never typed by hand. When one of them leaves, this machine's Secret is reset; someone not listed never saw it, so nothing is reset for them."}
+        }
+      ]
+    },
+    "brain": {
+      "table_name": "Brain Registry",
+      "created": "when the company goes organization, by `registry.py add-registry brain`",
+      "plan": "Glossary Brain Registry; P; 13; R1; R2; C; S4",
+      "fields": [
+        {
+          "name": "Brain",
+          "plan": "Glossary Brain Registry",
+          "lark": {"name": "Brain", "type": "text", "description": "Whose brain: the person's name."}
+        },
+        {
+          "name": "Person",
+          "plan": "C; R1",
+          "lark": {"name": "Person", "type": "user", "multiple": false, "description": "The person's Lark account."}
+        },
+        {
+          "name": "Role",
+          "plan": "item 3",
+          "lark": {"name": "Role", "type": "select", "multiple": false, "options": [{"name": "Chief", "hue": "Purple"}, {"name": "Lead", "hue": "Blue"}], "description": "Chief or Lead."}
+        },
+        {
+          "name": "Subtree root",
+          "plan": "Glossary Brain Registry; P",
+          "lark": {"name": "Subtree root", "type": "text", "style": {"type": "url"}, "description": "The brain's wiki subtree root. The auditor walks every page from here."}
+        },
+        {
+          "name": "Status",
+          "plan": "13; R1",
+          "lark": {"name": "Status", "type": "select", "multiple": false, "options": [{"name": "Active", "hue": "Green"}, {"name": "Left", "hue": "Gray"}], "description": "Left: marked after the Chief has taken back edit rights to the subtree."}
+        },
+        {
+          "name": "Left on",
+          "plan": "R2",
+          "lark": {"name": "Left on", "type": "datetime", "style": {"format": "yyyy-MM-dd"}, "description": "The day the person left. Written only by `org.py mark-left`, after the Chief has taken back edit rights to the subtree."}
+        },
+        {
+          "name": "Caretaker",
+          "plan": "R2",
+          "lark": {"name": "Caretaker", "type": "user", "multiple": false, "description": "Who holds the pages, gates and tables between leaving and handover. The Chief by default; the Chief may name another Lead (`org.py caretaker`)."}
+        },
+        {
+          "name": "Successor due",
+          "plan": "R2",
+          "lark": {"name": "Successor due", "type": "datetime", "style": {"format": "yyyy-MM-dd"}, "description": "By when the Chief names a successor: 30 days after Left on unless the Chief extends it (`org.py caretaker --due`). On that day the Auditor opens a Request asking the Chief for a successor."}
+        },
+        {
+          "name": "Person app",
+          "plan": "U25; S4",
+          "lark": {"name": "Person app", "type": "text", "description": "App ID only (cli_...) of this person's own Lark app (wiki-sync, personal lark-cli). Never the App Secret: that stays on the person's own computer. On the day they leave, the secret is reset, then the app disabled."}
+        }
+      ]
+    },
+    "staff": {
+      "table_name": "Staff Roster",
+      "created": "when the company goes organization, by `registry.py add-registry staff`; rows only through `org.py people-add` and `org.py people-remove`",
+      "plan": "Q2: the speaker roster is a table in the registry Base, changed only by the Chief, never a file on the company computer (settles B against S2); 出厂硬闸 (checked before the model, by union_id); S0; S5; K",
+      "fields": [
+        {
+          "name": "Name",
+          "owner_only": true,
+          "plan": "Q2",
+          "lark": {"name": "Name", "type": "text", "description": "How the company calls this person. Written by `org.py people-add`."}
+        },
+        {
+          "name": "Person",
+          "owner_only": true,
+          "plan": "Q2; K",
+          "lark": {"name": "Person", "type": "user", "multiple": false, "description": "The person's Lark account."}
+        },
+        {
+          "name": "Union ID",
+          "owner_only": true,
+          "plan": "出厂硬闸; K (open_id differs per app, union_id does not)",
+          "lark": {"name": "Union ID", "type": "text", "description": "The person's union_id (on_...), read from Lark by `org.py people-add`, never typed. Every Gate bot matches the person talking to it on this, before the model sees a word; a person not here, or here as Left, is answered with a refusal and nothing else."}
+        },
+        {
+          "name": "Role",
+          "owner_only": true,
+          "plan": "item 3; K; U40 (2); Q10",
+          "lark": {"name": "Role", "type": "select", "multiple": false, "options": [{"name": "Chief", "hue": "Purple"}, {"name": "Lead", "hue": "Blue"}, {"name": "Manager", "hue": "Green"}, {"name": "Staff", "hue": "Gray"}], "description": "Chief: owns every Base. Lead: has a brain (Brain Registry). Manager: a senior person without a brain who may confirm and approve. Lead and Manager get the Data Hub role Manager, Staff the role Staff (`org.py staff-roles`); nobody here gets full access to the Data Hub."}
+        },
+        {
+          "name": "Super Admin",
+          "owner_only": true,
+          "plan": "S0; S5; S6",
+          "lark": {"name": "Super Admin", "type": "checkbox", "description": "Ticked on exactly one row: the Super Admin, the Chief unless the Chief names a Lead. The Support bot sends system problems and alerts to this person and to the Chief."}
+        },
+        {
+          "name": "Status",
+          "owner_only": true,
+          "plan": "Q2; I",
+          "lark": {"name": "Status", "type": "select", "multiple": false, "options": [{"name": "Active", "hue": "Green"}, {"name": "Left", "hue": "Gray"}], "description": "Left: no Gate bot answers this person any more. The row is never deleted; `org.py people-remove` marks it."}
+        },
+        {
+          "name": "Added on",
+          "owner_only": true,
+          "plan": "Q2",
+          "lark": {"name": "Added on", "type": "datetime", "style": {"format": "yyyy-MM-dd"}, "description": "The day the Chief added this person."}
+        },
+        {
+          "name": "Left on",
+          "owner_only": true,
+          "plan": "Q2; I",
+          "lark": {"name": "Left on", "type": "datetime", "style": {"format": "yyyy-MM-dd"}, "description": "The day the person left. Written only by `org.py people-remove`."}
+        }
+      ]
+    },
+    "knowledge": {
+      "table_name": "Knowledge Map",
+      "created": "when the company goes organization, in the first knowledge map sitting, by `registry.py add-registry knowledge`; never in solo",
+      "about": "One row per topic of the company's shared knowledge. Written only by the Chief's Session through knowledge_map.py (set, move, print), never by hand in Lark. Every Lead reads it with the registry view share they already have; their Session pulls its own rows into 99_Meta/knowledge-assignment.md (knowledge_map.py pull). A topic is its home folder: a page belongs to the topic whose home folder holds it.",
+      "plan": "knowledge map; 全盘精简 (7)",
+      "fields": [
+        {
+          "name": "Topic",
+          "plan": "knowledge map",
+          "lark": {"name": "Topic", "type": "text", "description": "The topic's name, as the Chief said it in the sitting. One row per topic; a row is never deleted (Dropped keeps it)."}
+        },
+        {
+          "name": "Kind",
+          "plan": "knowledge map",
+          "lark": {"name": "Kind", "type": "select", "multiple": false, "options": [{"name": "In a brain", "hue": "Purple"}, {"name": "Outside", "hue": "Orange"}], "description": "In a brain: pages written in the owner's second brain and pushed to the wiki. Outside: kept in another system (a drive folder, a slide deck); the row says only where it is and who may see it."}
+        },
+        {
+          "name": "Owner",
+          "plan": "knowledge map; 全盘精简 (7)",
+          "lark": {"name": "Owner", "type": "user", "multiple": false, "description": "Who keeps this topic: the Chief unless the Chief named someone else. Changed only by knowledge_map.py set or move."}
+        },
+        {
+          "name": "Audience",
+          "plan": "knowledge map",
+          "lark": {"name": "Audience", "type": "text", "description": "The default audience of its pages: Whole company, a department by name, or Management only. A page may be narrower in its own audience key; wider follows the usual widening rule."}
+        },
+        {
+          "name": "Home folder",
+          "plan": "knowledge map; 全盘精简 (7)",
+          "lark": {"name": "Home folder", "type": "text", "description": "In a brain only: the folder its pages live in, relative to the business wing (03_SOP/Sales, 01_Assets/Company-Policies), always inside a publishable layer. The topic is this folder."}
+        },
+        {
+          "name": "Status",
+          "plan": "knowledge map",
+          "lark": {"name": "Status", "type": "select", "multiple": false, "options": [{"name": "Wanted", "hue": "Orange"}, {"name": "Being written", "hue": "Blue"}, {"name": "Live", "hue": "Green"}, {"name": "Dropped", "hue": "Gray"}], "description": "Wanted: needed, nothing written yet. Being written. Live: its pages are on the wiki. Dropped: the Chief said not us; the row stays, never deleted."}
+        },
+        {
+          "name": "Needed by",
+          "plan": "knowledge map",
+          "lark": {"name": "Needed by", "type": "text", "description": "The SOPs whose Read first cites a page of this topic, one per line, '<SOP> (<n> steps)'. Written by knowledge_map.py from the SOPs, never typed."}
+        },
+        {
+          "name": "Wanted pages",
+          "plan": "knowledge map",
+          "lark": {"name": "Wanted pages", "type": "text", "description": "Read first pages the SOPs cite that are not written yet, put under this topic in the sitting, one per line. Written by knowledge_map.py set --want."}
+        },
+        {
+          "name": "Where",
+          "plan": "knowledge map; 全盘精简 (7)",
+          "lark": {"name": "Where", "type": "text", "description": "Outside only: where it is, the system and a link to the folder. Never its contents, a listing, a customer name or anything that works as a key."}
+        },
+        {
+          "name": "Who may see",
+          "plan": "knowledge map; 全盘精简 (7)",
+          "lark": {"name": "Who may see", "type": "text", "description": "Outside only: who may see it, and how access is given in that system."}
+        },
+        {
+          "name": "Previous owner",
+          "plan": "knowledge map",
+          "lark": {"name": "Previous owner", "type": "user", "multiple": false, "description": "Who kept it before the last hand-over. Written by knowledge_map.py move."}
+        },
+        {
+          "name": "Handed over on",
+          "plan": "knowledge map",
+          "lark": {"name": "Handed over on", "type": "datetime", "style": {"format": "yyyy-MM-dd"}, "description": "The day of the last hand-over. Written by knowledge_map.py move."}
+        }
+      ]
+    }
+  },
+  "operations_tables": {
+    "about": "The tables of the Operations Base (bases.operations), built by `org.py add-operations` (Sharing Sweeps also by the first `registry.py sharing-sweep` on an Operations Base made before it). Machines write them under their own app identity; a person's Session only through org.py verbs. Every reader names a column only as it is written here.",
+    "plan": "Q1; 十三条 6; D; G; R3; S3; S6; F; Q8; Q10; Q12; Q15",
+    "requests": {
+      "table_name": "Requests",
+      "about": "One row per upward request, routed by Kind. A Session reads its open rows when it opens (`org.py requests`). A row is never deleted: it is closed as Done, Declined or Expired, and the person who asked is told. A machine writes 'which page or row, what kind of problem' and a link, never text quoted from a page or a record; a person's own words are kept only where they asked in them (a knowledge CR, a problem report).",
+      "fields": [
+        {
+          "name": "Request",
+          "plan": "D; S6; P",
+          "lark": {"name": "Request", "type": "text", "description": "What is asked. A knowledge CR or a problem report keeps the asker's own words; a machine's own row says which page or row and what kind of problem, never text quoted from a page or a record."}
+        },
+        {
+          "name": "Kind",
+          "plan": "十三条 6; D; S6; R3; P; S8; Q10; M",
+          "lark": {"name": "Kind", "type": "select", "multiple": false, "options": [{"name": "Knowledge CR", "hue": "Blue"}, {"name": "Data CR", "hue": "Orange"}, {"name": "System problem", "hue": "Red"}, {"name": "Re-home", "hue": "Purple"}, {"name": "Auditor finding", "hue": "Gray"}, {"name": "New table", "hue": "Green"}, {"name": "New machine", "hue": "Green"}, {"name": "Approval change", "hue": "Orange"}], "description": "Knowledge CR: change a wiki page, for its author. Data CR: change a record, for the table's approver. System problem: for the Super Admin. Re-home: one page of a leaver's subtree, for the successor. Auditor finding: for the Chief or the page's author. New table: a Lead asks the Chief's Session to build one. New machine: a new bot, for the Super Admin. Approval change: a Data Owner asks the Chief to change a table's Approval."}
+        },
+        {
+          "name": "Status",
+          "plan": "G; R3; S6",
+          "lark": {"name": "Status", "type": "select", "multiple": false, "options": [{"name": "Open", "hue": "Orange"}, {"name": "Done", "hue": "Green"}, {"name": "Declined", "hue": "Gray"}, {"name": "Expired", "hue": "Red"}], "description": "Open until whoever it is assigned to closes it. Done: handled (a Data CR: written and read back). Declined: not done, Outcome says why. Expired: a draft nobody pressed in time; never auto-approved. The asker is told when it closes."}
+        },
+        {
+          "name": "Raised by",
+          "plan": "D; S6",
+          "lark": {"name": "Raised by", "type": "user", "multiple": false, "description": "Who asked: the person talking to the Gate bot or the Support bot, or the person whose Session filed it. Empty when a machine raised it on its own (an auditor finding, an alert)."}
+        },
+        {
+          "name": "Assigned to",
+          "plan": "十三条 6; D; G; S6; R2; R3",
+          "lark": {"name": "Assigned to", "type": "user", "multiple": false, "description": "Who handles it: the page's author, the table's Approver (the Backup approver at twice the overdue hours), the Super Admin, the successor, or the Chief. During a caretaker period, the caretaker."}
+        },
+        {
+          "name": "Raised through",
+          "plan": "S3; S6",
+          "lark": {"name": "Raised through", "type": "text", "description": "The Machine Registry name of the machine that wrote the row, or 'Session' when a person's own Session filed it through org.py."}
+        },
+        {
+          "name": "Link",
+          "plan": "P; S3; S6",
+          "lark": {"name": "Link", "type": "text", "style": {"type": "url"}, "description": "The page, record or message this is about. Whether the reader can open it is up to Lark's permissions, never this row."}
+        },
+        {
+          "name": "Table",
+          "plan": "D; U6",
+          "lark": {"name": "Table", "type": "text", "description": "Data CR and New table: the Data Hub table's name, as in the Table Registry."}
+        },
+        {
+          "name": "Record",
+          "plan": "D; U6",
+          "lark": {"name": "Record", "type": "text", "description": "Data CR: the record's ID (rec...) in that table. A Data CR for a new row leaves it blank: the row does not exist until the Approver presses."}
+        },
+        {
+          "name": "Change",
+          "plan": "D; U6",
+          "lark": {"name": "Change", "type": "text", "description": "Data CR: what the pressed card asked for, one '<field>: <new value>' per line. The approver's press writes exactly this, as the approver."}
+        },
+        {
+          "name": "Message ID",
+          "plan": "S3; S6",
+          "lark": {"name": "Message ID", "type": "text", "description": "System problem: the Lark message (om_...) the report was made on, so the Super Admin finds the words in Lark, never in a log."}
+        },
+        {
+          "name": "Ref",
+          "plan": "P; S6",
+          "lark": {"name": "Ref", "type": "text", "description": "A key the machine that wrote the row uses to find it again: it never opens a second Open row with the same Ref (the Auditor, nightly; the Support bot, per alert)."}
+        },
+        {
+          "name": "Outcome",
+          "plan": "S6; R3",
+          "lark": {"name": "Outcome", "type": "text", "description": "Written when the row closes, in plain words: what was done, or why not. The Support bot sends it to the person who asked. A re-home row: taken over, retired, or passed to whom."}
+        },
+        {
+          "name": "Raised at",
+          "plan": "G",
+          "lark": {"name": "Raised at", "type": "datetime", "style": {"format": "yyyy-MM-dd HH:mm"}, "description": "When the row was opened."}
+        },
+        {
+          "name": "Closed at",
+          "plan": "G",
+          "lark": {"name": "Closed at", "type": "datetime", "style": {"format": "yyyy-MM-dd HH:mm"}, "description": "When the row was closed."}
+        },
+        {
+          "name": "Closed by",
+          "plan": "G; S6",
+          "lark": {"name": "Closed by", "type": "user", "multiple": false, "description": "Who closed it. Empty when a machine closed it (an expired draft)."}
+        }
+      ]
+    },
+    "health": {
+      "table_name": "Machine Health",
+      "about": "One row per computer that runs machines, overwritten by that computer's heartbeat at every beat: every 600 seconds on Lark's free plan, every 60 seconds on a paid plan. Whether a row has gone stale is judged off the computer, by a Lark Base automation, because the Support bot dies with the computer it lives on. Usage figures come from the bots' own runs: each program that calls Claude keeps the newest `rate_limit_event` Claude attaches to a stream-json run in one small local file, and the heartbeat copies it here, with Usage from = rate_limit_event; there is no usage user and no `/login` to renew. A reading moves only when a bot really calls the model, so the heartbeat's Note says how old it is when it is older than a day. The lines: the seven-day utilization reaches 80%, or isUsingOverage turns true. The schema has no overage column: isUsingOverage reaches Lark as the heartbeat's Note words \"extra usage has started; open claude.ai to see the amount\" (the event carries no amount and no cap). The API key route keeps its 80% of the key's monthly limit, read from the cost file.",
+      "fields": [
+        {
+          "name": "Computer",
+          "plan": "Super Admin draft (one row per computer)",
+          "lark": {"name": "Computer", "type": "text", "description": "The computer's name, exactly as the Machine column of the Machine Registry names it."}
+        },
+        {
+          "name": "Last beat",
+          "plan": "Super Admin draft; N",
+          "lark": {"name": "Last beat", "type": "datetime", "style": {"format": "yyyy-MM-dd HH:mm"}, "description": "When this computer last wrote its row. The heartbeat writes every 600 seconds on Lark's free plan and every 60 seconds on a paid plan; a row older than 15 minutes (free plan) or 5 minutes (paid plan) means the computer or its heartbeat is down. That is judged off the computer."}
+        },
+        {
+          "name": "Running",
+          "plan": "Super Admin draft",
+          "lark": {"name": "Running", "type": "text", "description": "The Machine Registry names running on this computer now, one per line."}
+        },
+        {
+          "name": "Stopped",
+          "plan": "Super Admin draft; F",
+          "lark": {"name": "Stopped", "type": "text", "description": "Machines that should run here and do not, one per line, each with a short reason in plain words (paused, login expired, refused to start). Never a message a person sent."}
+        },
+        {
+          "name": "Login route",
+          "plan": "Q0 (the API key switch, default off)",
+          "lark": {"name": "Login route", "type": "select", "multiple": false, "options": [{"name": "Subscription", "hue": "Blue"}, {"name": "API key", "hue": "Orange"}], "description": "How the machines on this computer reach Claude: the Claude subscription login (the default) or the company's API key (the switch on)."}
+        },
+        {
+          "name": "Weekly usage %",
+          "plan": "F; Q8",
+          "lark": {"name": "Weekly usage %", "type": "number", "style": {"type": "plain", "precision": 0}, "description": "Subscription route: the share of the weekly limit used, 0 to 100. The Support bot warns the Super Admin and the Chief at 80."}
+        },
+        {
+          "name": "Five-hour usage %",
+          "plan": "F",
+          "lark": {"name": "Five-hour usage %", "type": "number", "style": {"type": "plain", "precision": 0}, "description": "Subscription route: the share of the five-hour window used. Often not given by Claude; then left blank, never zero."}
+        },
+        {
+          "name": "Extra usage spent",
+          "plan": "F; Q8",
+          "lark": {"name": "Extra usage spent", "type": "number", "style": {"type": "plain", "precision": 2}, "description": "Empty: a bot's rate_limit_event carries no money figures. When extra usage starts, the heartbeat's Note says so and the amount is on claude.ai."}
+        },
+        {
+          "name": "Extra usage limit",
+          "plan": "F; Q8",
+          "lark": {"name": "Extra usage limit", "type": "number", "style": {"type": "plain", "precision": 2}, "description": "Empty: a bot's rate_limit_event carries no money figures; the cap is set and read on claude.ai."}
+        },
+        {
+          "name": "Key spend this month",
+          "plan": "Q0; Q8",
+          "lark": {"name": "Key spend this month", "type": "number", "style": {"type": "plain", "precision": 2}, "description": "API key route: this month's spend, added up from each run's own cost. Warned at 80% of Key spend limit."}
+        },
+        {
+          "name": "Key spend limit",
+          "plan": "Q0; Q8",
+          "lark": {"name": "Key spend limit", "type": "number", "style": {"type": "plain", "precision": 2}, "description": "API key route: the monthly spend limit the Chief set on the key in Claude Console."}
+        },
+        {
+          "name": "Usage from",
+          "plan": "F; Q8",
+          "lark": {"name": "Usage from", "type": "select", "multiple": false, "options": [{"name": "get_usage", "hue": "Green"}, {"name": "rate_limit_event", "hue": "Orange"}, {"name": "cost file", "hue": "Blue"}], "description": "Where the usage figures were read: rate_limit_event (the newest a bot's own run saw: utilization and reset times, no money figures; the subscription route), cost file (the API key route). get_usage is retired, with the usage user it needed (there is none now); it stays an option only because an existing table may hold it, and nothing writes it now."}
+        },
+        {
+          "name": "Usage read at",
+          "plan": "F",
+          "lark": {"name": "Usage read at", "type": "datetime", "style": {"format": "yyyy-MM-dd HH:mm"}, "description": "The time of the reading: when the bot's run saw the rate_limit_event (or the cost file's last write). Empty when there is no reading, never filled on a failed read. It moves only when a bot calls the model, so it can be older than the beat."}
+        },
+        {
+          "name": "Note",
+          "plan": "S3",
+          "lark": {"name": "Note", "type": "text", "description": "The latest problem on this computer in plain words, empty when all is well. Never a message a person sent, never a key."}
+        }
+      ]
+    },
+    "sweeps": {
+      "table_name": "Sharing Sweeps",
+      "about": "One row per link sharing sweep the Chief's own Session ran to its end (`registry.py sharing-sweep`). Written only by that verb, under the Chief's own login, on their own machine, never by a machine. The Auditor reads the newest Swept at and nothing else (sharing_sweep). A row holds counts, never a page's name, link or words: the names stay in the Chief's report. Its ID is in the Chief's state file at operations_tables.sweeps; a table made by an earlier version is found by this name.",
+      "plan": "Q15; Q12; B",
+      "fields": [
+        {
+          "name": "Swept at",
+          "plan": "Q15",
+          "lark": {"name": "Swept at", "type": "datetime", "style": {"format": "yyyy-MM-dd HH:mm"}, "description": "When the sweep ended, written as an instant (epoch milliseconds). The Auditor reads the newest one: older than sharing_sweep's two cadences, or none at all, and it raises one Request to the Chief."}
+        },
+        {
+          "name": "Swept by",
+          "plan": "Q15",
+          "lark": {"name": "Swept by", "type": "user", "multiple": false, "description": "Whose login read the sharing: the Chief's."}
+        },
+        {
+          "name": "Objects read",
+          "plan": "Q15",
+          "lark": {"name": "Objects read", "type": "number", "style": {"type": "plain", "precision": 0}, "description": "How many Bases and wiki nodes had their link sharing read."}
+        },
+        {
+          "name": "Open found",
+          "plan": "Q15",
+          "lark": {"name": "Open found", "type": "number", "style": {"type": "plain", "precision": 0}, "description": "How many of them were open (link sharing not closed)."}
+        },
+        {
+          "name": "Closed",
+          "plan": "Q15",
+          "lark": {"name": "Closed", "type": "number", "style": {"type": "plain", "precision": 0}, "description": "How many of the open ones the sweep closed and read back closed (only when the Chief said yes, --close)."}
+        },
+        {
+          "name": "Unread",
+          "plan": "Q15",
+          "lark": {"name": "Unread", "type": "number", "style": {"type": "plain", "precision": 0}, "description": "How many objects or listings could not be read; the Chief's report names each with Lark's code."}
+        }
+      ]
+    }
+  },
+  "sharing_sweep": {
+    "about": "The Auditor's app cannot read link sharing on pages the Chief owns (on a real tenant Lark answered 1063002 for every page tried, also with docs:permission.setting:read), so the Chief's own Session sweeps it once a week in maintenance, with their own login, on their own machine: every Base the state file names and every node of every Brain Registry subtree, found by walking it (a page made in Lark under a closed parent is born tenant_readable). No schedule, nothing on the bot machine. Each sweep that runs to its end writes one row into the Operations Base's Sharing Sweeps table. The Auditor reads the newest Swept at: its status line says the Chief sweeps link sharing weekly and when they last did; when the last sweep is older than cadence_days times overdue_cadences, or there is none, it raises one Request to the Chief carrying only the date, never a second while that one is open.",
+    "plan": "Q15; Q12; B",
+    "table": "sweeps",
+    "table_about": "a key of operations_tables: the Sharing Sweeps table, whose ID is in the Chief's state file at operations_tables.sweeps",
+    "date_field": "Swept at",
+    "cadence_days": 7,
+    "overdue_cadences": 2,
+    "wiki_closed": ["closed"],
+    "verb": "registry.py sharing-sweep --state <the Chief's registry state> [--close]"
+  },
+  "pipe_keychain": {
+    "about": "Where a Pipe's App Secret lives: one login Keychain item per secret, typed by the owner. The one rule both sides read: registry.py register-machine writes a Pipe's Key location from it, and breakthrough-company-os pipe.py reads its key from it, so the row and the Pipe cannot name different items. slug, ASCII only (Keychain accounts, launchd labels and folder names stay safest that way): the Pipe's Name with every whitespace run made one space and trimmed, lowercased, then NFC-normalized (the 'normalized name'); every run of characters matching `replace` turned into `with`, `strip` trimmed from both ends, an empty result is `empty`. When the normalized name holds a character matching `hash_when` (one the slug had to drop, such as Chinese), `hash.join` plus the first `hash.hex_chars` hex digits of `hash.algorithm` over the normalized name's UTF-8 bytes is appended, so two Pipes named in Chinese do not share an item. A pure ASCII name is unchanged. register-machine refuses a second, not removed Pipe whose slug equals another's.",
+    "plan": "U37 (5); I; S4",
+    "service": "breakthrough-company-os",
+    "account": "pipe-{slug}",
+    "source_account": "pipe-{slug}-source",
+    "slug": {"replace": "[^a-z0-9]+", "with": "-", "strip": "-", "empty": "pipe", "hash_when": "[^\\u0000-\\u007f]",
+             "hash": {"algorithm": "sha256", "hex_chars": 6, "join": "-"}},
+    "examples": {"X pipe": "pipe-x-pipe", "ZZ Test Shop pipe": "pipe-zz-test-shop-pipe", "Xero  Pipe (MY)": "pipe-xero-pipe-my", "\u8d26\u672c pipe": "pipe-pipe-79ec49", "SQL\u8d26\u672c pipe": "pipe-sql-pipe-f62bb8"}
+  },
+  "remote_port_keychain": {
+    "about": "Where a Remote Port app's App Secret lives: one login Keychain item, typed by the owner in Terminal. The same rule as pipe_keychain, read by both sides: registry.py register-machine writes a Remote Port's Key location from it, and breakthrough-company-os remote_port.py and the Remote Port daemon read the key from it, so the row and the daemon cannot name different items. The slug is made from the Remote Port's Name exactly as pipe_keychain's `slug` says (its `empty` is replaced by this block's own). register-machine refuses a second Remote Port that is not removed and has the same slug: one Remote Port per person.",
+    "plan": "U39 E7; U38; I; S4",
+    "service": "breakthrough-company-os",
+    "account": "remote-port-{slug}",
+    "slug_empty": "remote-port",
+    "examples": {"Tan's Remote Port": "remote-port-tan-s-remote-port", "Tan \u7684 Remote Port": "remote-port-tan-remote-port-d819b7"}
+  },
+  "watcher_keychain": {
+    "about": "Where the Watcher app's App Secret lives: one login Keychain item per computer, typed by the owner in Terminal (`security add-generic-password ... -w`), because one computer runs one Watcher app and one daemon for all its Watchers. The same rule as pipe_keychain, read by both sides: registry.py register-machine writes a Watcher's Key location from it, and breakthrough-company-os's Watcher reads its key from it, so the row and the daemon cannot name different items. The slug is made from the Machine (the computer's name) exactly as pipe_keychain's `slug` says, with this block's own `empty`. Every Watcher row on one computer names the same item.",
+    "plan": "U40 (6), (8); I; S4",
+    "service": "breakthrough-company-os",
+    "account": "watcher-{slug}",
+    "slug_from": "Machine",
+    "slug_empty": "watcher",
+    "examples": {"Tan's MacBook Air": "watcher-tan-s-macbook-air", "Office Mac mini": "watcher-office-mac-mini", "\u516c\u53f8\u7535\u8111": "watcher-watcher-fcb7ab"}
+  },
+  "gate_bot_keychain": {
+    "about": "Where a Gate bot's App Secret lives: one login Keychain item per Gate bot, because every Gate bot is its own Lark app (one Gate bot per purpose), typed by the owner or the Super Admin in Terminal (`security add-generic-password ... -w`), never in chat. The same rule as pipe_keychain, read by both sides: `registry.py register-machine` writes a Gate bot's Key location from it, and breakthrough-company-os's Gate bot reads its key from it, so the row and the daemon cannot name different items. The slug is made from the Gate bot's Name exactly as pipe_keychain's `slug` says, with this block's own `empty`. register-machine refuses a second Gate bot that is not removed and has the same slug.",
+    "plan": "I; S4 (1); S8; Q6",
+    "service": "breakthrough-company-os",
+    "account": "gate-bot-{slug}",
+    "slug_from": "Name",
+    "slug_empty": "gate-bot",
+    "examples": {"Sales gate": "gate-bot-sales-gate", "Finance  Gate (KL)": "gate-bot-finance-gate-kl", "\u9500\u552e\u7fa4 gate": "gate-bot-gate-f6772c"}
+  },
+  "gate_bot_scopes": {
+    "about": "What a Gate bot's Lark app asks for. person: the only scopes a speaker's or an Approver's own login on the bot's app is asked for, fixed from the app's first day because Lark remembers every scope a person ever granted an app; a login holding more is refused. lark_own: Lark adds these two to every user login unasked; tolerated, never asked. app: what the Chief ticks for the bot's own identity. events: on a long connection. never: what the app must not hold. Catch-up is on: the app holds im:message.group_msg, so it can read every message in its group; that is what lets it answer, when it comes back, what people asked it while it was down. The bot's code keeps only messages that @ it or reply to it and drops the rest before the roster and the ledger, storing no text and no sender (breakthrough-company-os admission.mjs classify); catch-up looks back at most 24 hours. Reading the whole group is therefore held back by that filter in the code, not by Lark (the one point where the code, not Lark, draws the line). owner_note is the plain sentence the Chief hears. Read by my-second-brain's add-a-gate-bot (the console checklist) and breakthrough-company-os's Gate bot (scripts/gate-bot/daemon/scopes.json carries the same lists). The lists below are derived from every call the Gate bot and its check make (calls says which call needs which scope); `registry.py scopes --for gate` prints them as the developer console's batch import.",
+    "plan": "K; B; Q6; Q14; rulings C13",
+    "person": ["base:app:read", "base:table:read", "base:field:read", "base:record:read", "base:record:create", "base:record:update", "base:view:read"],
+    "lark_own": ["auth:user.id:read", "offline_access"],
+    "app": ["im:message:send_as_bot", "im:message.group_at_msg:readonly", "im:message.group_msg", "im:message.p2p_msg:readonly", "im:message:readonly", "im:chat:readonly", "im:chat.members:read", "cardkit:card:write", "base:table:read", "base:field:read", "base:record:read", "base:record:retrieve", "base:record:create", "base:record:update", "wiki:space:retrieve", "wiki:node:read", "wiki:node:retrieve", "docx:document:readonly"],
+    "events": ["im.message.receive_v1", "card.action.trigger"],
+    "bot_capability": true,
+    "owner_note": "This app can read every message in its group, so that when it comes back after being down it can answer what people asked it meanwhile; the bot keeps only the messages that @ it or reply to it, and drops the rest without storing them.",
+    "never": ["approval:approval", "wiki:space:member", "drive:drive", "base:app:update", "contact:user.base:readonly"],
+    "calls": {"im:message:send_as_bot": "replies, cards, private tells (im +messages-send, +messages-reply)", "im:message.group_at_msg:readonly": "group messages that @ the bot (event im.message.receive_v1)", "im:message.p2p_msg:readonly": "private messages (to refuse them, and card chats)", "im:message:readonly": "card read-back (+messages-mget) and catch-up (+chat-messages-list), which also needs im:message.group_msg", "im:message.group_msg": "catch-up (+chat-messages-list, at most 24 hours back): lark-cli's own doc says listing a group's messages as the bot needs it; the code keeps only messages that @ the bot or reply to it, dropping the rest before the roster and the ledger, storing no text and no sender (admission.mjs classify)", "im:chat:readonly": "GET /open-apis/im/v1/chats/<chat> (internal group gate); schema im chats get", "im:chat.members:read": "GET .../chats/<chat>/members and members/is_in_chat; schema im chat.members get", "cardkit:card:write": "POST /open-apis/cardkit/v1/cards, PUT .../cards/<id>", "base:table:read": "base +table-list (registry; and the Data Hub refusal gate)", "base:field:read": "base +field-list", "base:record:read": "base +record-list (Machine Registry, Table Registry, Staff Roster, Requests)", "base:record:retrieve": "base +record-get (a Request read back after it is written)", "base:record:create": "base +record-batch-create (a Request in Operations)", "base:record:update": "base +record-batch-update (a Request's status)", "wiki:space:retrieve": "the wiki-space fence (GET /open-apis/wiki/v2/spaces): must answer, and answer none", "wiki:node:read": "GET /open-apis/wiki/v2/spaces/get_node (each shared folder's space)", "wiki:node:retrieve": "GET /open-apis/wiki/v2/spaces/<space>/nodes (the folder's pages)", "docx:document:readonly": "GET /open-apis/docx/v1/documents/<doc>/raw_content (a page's text, by index only)"}
+  },
+  "support_bot_scopes": {
+    "about": "What the Support bot's own Lark app holds: the tenant scopes the bot acts with, its two events on a long connection, and Bot on. Derived from every call the Support bot and its check make (calls); the exact list a run on a real tenant ticked and then ran end to end. `registry.py scopes --for support` prints it as the developer console's batch import; breakthrough-company-os's add-the-support-bot.md points there.",
+    "plan": "S3; S6",
+    "app": ["im:message:send_as_bot", "im:message.p2p_msg:readonly", "im:message:readonly", "cardkit:card:write", "base:table:read", "base:field:read", "base:record:read", "base:record:retrieve", "base:record:create", "base:record:update"],
+    "events": ["im.message.receive_v1", "card.action.trigger"],
+    "bot_capability": true,
+    "calls": {"im:message:send_as_bot": "the ticket card, the reply to the person, the Super Admin notice", "im:message.p2p_msg:readonly": "private messages to the bot (event im.message.receive_v1)", "im:message:readonly": "catch-up (+chat-messages-list) and read-back (+messages-mget)", "cardkit:card:write": "the ticket card (cardkit cards)", "base:table:read": "registry read", "base:field:read": "support_bot.py check: the Requests table's fields (+field-list)", "base:record:read": "Staff Roster, Machine Registry, Requests (+record-list)", "base:record:retrieve": "a Request read back (+record-get)", "base:record:create": "the Request (+record-batch-create)", "base:record:update": "the Request's status (+record-batch-update)"}
+  },
+  "auditor_scopes": {
+    "about": "What the Auditor's own Lark app holds: the tenant scopes it reads and raises Requests with, no events, and Bot on. Derived from every call the Auditor makes (calls). `registry.py scopes --for auditor` prints it as the developer console's batch import; breakthrough-company-os's add-the-auditor.md points there. No drive scope: the Auditor reads no link sharing (Lark refuses an app that read on every node the Chief owns), so the Chief's own weekly sharing sweep reads it and the Auditor reads only that sweep's date.",
+    "plan": "S4; P",
+    "app": ["base:table:read", "base:field:read", "base:record:read", "base:record:retrieve", "base:record:create", "base:record:update", "wiki:node:read", "wiki:node:retrieve", "wiki:member:retrieve", "docx:document:readonly", "docs:document.content:read"],
+    "events": [],
+    "bot_capability": true,
+    "bot_capability_why": "With Bot off, Lark refuses even sharing a page to the app (1063001 Invalid parameter); on a real tenant the share was refused until Bot was turned on. Turn Bot on; the Auditor still sends no message.",
+    "calls": {"base:table:read": "Data Hub tables (+table-list), registry read", "base:field:read": "table fields (+field-list), kept from the live-proven list", "base:record:read": "registry tables, Data Hub rows, Requests (+record-list)", "base:record:retrieve": "a Request read back (+record-get)", "base:record:create": "an Auditor finding as a Request (+record-batch-create)", "base:record:update": "a Request's status (+record-batch-update)", "wiki:node:read": "a subtree root and each node's owner (wiki +node-get)", "wiki:node:retrieve": "each node's children (wiki +node-list)", "wiki:member:retrieve": "the space's members (wiki +member-list)", "docx:document:readonly": "page text (docs +fetch)", "docs:document.content:read": "page text (docs +fetch), kept from the live-proven list"}
+  },
+  "heartbeat_scopes": {
+    "about": "What a company computer's heartbeat app holds: the tenant scopes it writes its own Machine Health row with, no events, and Bot on. The six base scopes, then base:app:read, added because Lark refused `base +base-get` with 99991672 without it on a real tenant. `registry.py scopes --for heartbeat` prints it as the developer console's batch import, and `--check` compares the app's Export with it; breakthrough-company-os's setup file points there. Its share is `org.py share-to-app --kind Heartbeat` (edit on the Operations Base alone).",
+    "plan": "Q1; Q8; S4",
+    "app": ["base:table:read", "base:field:read", "base:record:read", "base:record:retrieve", "base:record:create", "base:record:update", "base:app:read"],
+    "events": [],
+    "bot_capability": true,
+    "bot_capability_why": "without Bot, Lark refuses even sharing the Operations Base to the app (1063001 Invalid parameter); the heartbeat still sends no message",
+    "calls": {"base:table:read": "kept from the list proved on a real tenant", "base:field:read": "Machine Health's columns, once per layout (base +field-list)", "base:record:read": "its own row looked up (base +record-list)", "base:record:retrieve": "kept from the list proved on a real tenant", "base:record:create": "its row made the first time (base +record-batch-create)", "base:record:update": "its row written each beat (base +record-batch-update)", "base:app:read": "the Base's time zone (base +base-get); Lark refused 99991672 without it"}
+  },
+  "backup_scopes": {
+    "about": "What the Backup app holds on the company computer: exactly these five tenant scopes, all read, no events, and Bot on. Its shares are view on the registry and on the Operations Base, and full access on the Data Hub (`org.py share-to-app --kind Backup`), so it can read Requests and Sharing Sweeps and download attachments under the Data Hub's download lock; it cannot write, because nothing here can write: on a real tenant Lark refused this app a record write, a sharing change and a member add with 99991672. `backup.py run`, as the app, asks Lark for its own scope list each night before it reads anything (`api GET /open-apis/application/v6/scopes`) and refuses with any extra, granted or only requested; an unanswered check is recorded as not checked (`scopes_checked` false) and alarmed, never counted as checked. `registry.py scopes --for backup` prints it as the developer console's batch import, and `--check` compares the app's Export with it.",
+    "plan": "Q17; H; U31; U34; S4",
+    "app": ["base:table:read", "base:field:read", "base:record:read", "base:record:retrieve", "docs:document.media:download"],
+    "events": [],
+    "bot_capability": true,
+    "bot_capability_why": "without Bot, Lark refuses even sharing the Data Hub and the registry to the app (1063001 Invalid parameter); the backup still sends no message",
+    "calls": {"base:table:read": "the Data Hub's tables (base +table-list)", "base:field:read": "each table's columns (base +field-list)", "base:record:read": "the Table Registry, Registry Info, every Source table's rows, and Operations' Requests and Sharing Sweeps (base +record-list)", "base:record:retrieve": "kept from the list proved on a real tenant", "docs:document.media:download": "each attachment file (base +record-download-attachment, which calls GET /open-apis/drive/v1/medias/<token>/download); Lark refused 99991672 without it, and it is the narrowest read scope Lark's refusal named"}
+  },
+  "hod_app_scopes": {
+    "about": "The user scopes a Lead's own Lark app has enabled before the Lead's first login (join-a-company Part 1 item 3). Lark refuses a login that asks for a scope its app has not enabled (20027), and the Lead's login asks for everything lark-cli's `auth login --recommend` asks for plus founder_login's scopes. So this list is the user scopes lark-cli 1.0.97's --recommend login was granted on a real tenant (the Chief's app, as batch-imported into the Lead's app and then logged in with), less drive:drive, plus founder_login. lark_own (auth:user.id:read, offline_access) is left out: the console's batch import refuses both, and Lark adds them to every login itself. `registry.py scopes --for lead` prints it as the console's batch import. A newer lark-cli whose --recommend asks for more than this list is caught by the Lead's first login (20027 names the scope): add it here, then to the app. task:comment:read is off the list: lark-cli 1.0.97's --recommend stopped asking for it, and no step of my-second-brain or breakthrough-company-os reads a task's comments, so the app would hold a scope nobody is granted.",
+    "plan": "C; B",
+    "lark_cli": "1.0.97",
+    "tenant": [],
+    "user": [
+      "application:app_slash_command:read", "application:app_slash_command:write", "approval:approval:read", "approval:instance:read", "approval:instance:write", "approval:task:read",
+      "approval:task:write", "attendance:task:readonly", "base:app:copy", "base:app:create", "base:app:read", "base:app:update",
+      "base:appmode:create", "base:appmode:read", "base:appmode_block:create", "base:appmode_block:read", "base:appmode_block:update", "base:appmode_page:create",
+      "base:appmode_page:delete", "base:appmode_page:read", "base:appmode_page:update", "base:block:create", "base:block:delete", "base:block:read",
+      "base:block:update", "base:dashboard:create", "base:dashboard:delete", "base:dashboard:read", "base:dashboard:update", "base:field:create",
+      "base:field:delete", "base:field:read", "base:field:update", "base:form:create", "base:form:delete", "base:form:read",
+      "base:form:update", "base:history:read", "base:record:create", "base:record:delete", "base:record:read", "base:record:update",
+      "base:role:create", "base:role:delete", "base:role:read", "base:role:update", "base:table:create", "base:table:delete",
+      "base:table:read", "base:table:update", "base:template:read", "base:view:read", "base:view:write_only", "base:workflow:create",
+      "base:workflow:read", "base:workflow:update", "base:workspace:create", "base:workspace:read", "base:workspace:update", "board:whiteboard:node:create",
+      "board:whiteboard:node:read", "calendar:calendar.event:create", "calendar:calendar.event:delete", "calendar:calendar.event:join", "calendar:calendar.event:read", "calendar:calendar.event:reply",
+      "calendar:calendar.event:transfer", "calendar:calendar.event:update", "calendar:calendar.free_busy:read", "calendar:calendar:create", "calendar:calendar:delete", "calendar:calendar:read",
+      "calendar:calendar:update", "contact:contact.base:readonly", "contact:user.basic_profile:readonly", "contact:user:search", "docs:document.comment:create", "docs:document.comment:delete",
+      "docs:document.comment:read", "docs:document.comment:update", "docs:document.comment:write_only", "docs:document.content:read", "docs:document.media:download", "docs:document.media:upload",
+      "docs:document:copy", "docs:document:export", "docs:document:import", "docs:permission.member:apply", "docs:permission.member:auth", "docs:permission.member:create",
+      "docs:permission.member:delete", "docs:permission.member:retrieve", "docs:permission.member:transfer", "docs:permission.setting:read", "docs:permission.setting:write_only", "docs:secure_label:readonly",
+      "docs:secure_label:write_only", "docx:document:create", "docx:document:readonly", "docx:document:write_only", "drive:drive.metadata:readonly", "drive:file:download",
+      "drive:file:upload", "drive:file:view_record:readonly", "drive:quota_detail:read_one", "im:chat.managers:write_only", "im:chat.members:read", "im:chat.members:write_only",
+      "im:chat.membership_application:read", "im:chat.membership_application:write", "im:chat.moderation:read", "im:chat.nickname:read", "im:chat.nickname:write", "im:chat.user_setting:read",
+      "im:chat.user_setting:write", "im:chat:create_by_user", "im:chat:moderation:write_only", "im:chat:read", "im:chat:update", "im:feed.flag:read",
+      "im:feed.flag:write", "im:feed.shortcut:read", "im:feed.shortcut:write", "im:feed_group_v1:read", "im:feed_group_v1:write", "im:message",
+      "im:message.group_msg:get_as_user", "im:message.p2p_msg:get_as_user", "im:message.pins:read", "im:message.pins:write_only", "im:message.reactions:read", "im:message.reactions:write_only",
+      "im:message:readonly", "im:message:recall", "im:message:update", "im:resource", "mail:event", "mail:user_mailbox.event.mail_address:read",
+      "mail:user_mailbox.folder:read", "mail:user_mailbox.folder:write", "mail:user_mailbox.mail_contact:read", "mail:user_mailbox.mail_contact:write", "mail:user_mailbox.message.address:read", "mail:user_mailbox.message.body:read",
+      "mail:user_mailbox.message.subject:read", "mail:user_mailbox.message:modify", "mail:user_mailbox.message:readonly", "mail:user_mailbox.message:send", "mail:user_mailbox.rule:read", "mail:user_mailbox.rule:write",
+      "mail:user_mailbox:readonly", "mindnote:node:create", "mindnote:node:read", "minutes:minutes.artifacts:read", "minutes:minutes.basic:read", "minutes:minutes.media:export",
+      "minutes:minutes.search:read", "minutes:minutes.upload:write", "minutes:minutes:readonly", "minutes:minutes:update", "minutes:permission:apply", "okr:okr.comment.delete",
+      "okr:okr.comment.readonly", "okr:okr.comment.writeonly", "okr:okr.content:readonly", "okr:okr.content:writeonly", "okr:okr.period:readonly", "okr:okr.progress.file:upload",
+      "okr:okr.progress:delete", "okr:okr.progress:readonly", "okr:okr.progress:writeonly", "okr:okr.setting:read", "profile:user_profile:read", "search:bot",
+      "search:docs:read", "search:message", "sheets:spreadsheet.meta:read", "sheets:spreadsheet.meta:write_only", "sheets:spreadsheet:create", "sheets:spreadsheet:read",
+      "sheets:spreadsheet:write_only", "slides:presentation:create", "slides:presentation:read", "slides:presentation:screenshot", "slides:presentation:update", "slides:presentation:write_only",
+      "space:document:delete", "space:document:move", "space:document:retrieve", "space:document:shortcut", "space:folder:create", "task:attachment:write",
+      "task:comment:write", "task:custom_field:read", "task:custom_field:write", "task:section:read", "task:section:write",
+      "task:task:read", "task:task:write", "task:tasklist:read", "task:tasklist:write", "vc:meeting.interaction:write", "vc:meeting.meetingevent:read",
+      "vc:meeting.message:write", "vc:meeting.search:read", "vc:note:read", "vc:record:readonly", "wiki:member:create", "wiki:member:retrieve",
+      "wiki:member:update", "wiki:node:copy", "wiki:node:create", "wiki:node:move", "wiki:node:read", "wiki:node:retrieve",
+      "wiki:space:read", "wiki:space:retrieve", "wiki:space:write_only", "wiki:wiki", "drive:drive:readonly"
+    ],
+    "bot_capability": false
+  },
+  "founder_login": {
+    "about": "The scopes a company login needs on top of lark-cli's `auth login --recommend`: the drive permission read every sharing read-back uses (drive +permission-get-setting; lark-cli 1.0.97 names drive:drive:readonly among the scopes that suffice), the wiki, and the contact read org.py uses for a person's account (people-add, read-ticket). Station 5 logs the Chief in with them, a joiner's Station 5 the same, and go-organization's checks read them back. `registry.py login-check` reads a login and names any missing scope, why it is missing (the app has not enabled it, or the login has not been granted it), and the login's whole line (logins.founder). ⛔ A remedy asks for the whole list every time, never the missing ones alone: a re-login that grants anything new replaces the login's grants (seen on a real tenant).",
+    "plan": "C; O",
+    "recommend": true,
+    "scope": ["drive:drive:readonly", "wiki:wiki", "contact:contact.base:readonly"],
+    "login": "lark-cli auth login --profile <p> --recommend --scope \"drive:drive:readonly wiki:wiki contact:contact.base:readonly\" --no-wait --json"
+  },
+  "scope_supersets": {
+    "about": "A broader scope that covers a narrower one: a login holding the broader one passes a check that asks for the narrower one. Only pairs proven live or named by Lark itself are here; a pair is added only on that evidence. Read by my-second-brain's login-check and by breakthrough-company-os's checks. It counts for what a login holds, never for what an app enables: a login line asks for the narrower scope by name, and Lark grants only what the app enables.",
+    "pairs": [
+      {"broader": "drive:drive", "covers": "drive:drive:readonly", "proof": "lark-cli 1.0.97's refusal of drive +permission-get-setting names drive:drive and drive:drive:readonly among the scopes any one of which suffices; on a real tenant every sharing setting read back on a login holding drive:drive, and again on drive:drive:readonly alone."},
+      {"broader": "wiki:wiki", "covers": "wiki:wiki:readonly", "proof": "Lark's own 99991672 refusal names wiki:wiki and wiki:wiki:readonly as alternatives for the same read (seen on a real tenant), and lark-cli 1.0.97's own schema lists wiki:wiki | wiki:wiki:readonly for the wiki reads."}
+    ]
+  },
+  "logins": {
+    "about": "Every login the files ask for, as data. On a real tenant, a re-login that granted anything new replaced the login's grants with exactly what it asked for: the Chief's login went from 224 scopes to 220 and lost wiki:wiki, drive:drive and contact:contact.base:readonly. So every login line and every remedy asks for the login's whole list, never the missing ones alone: `--recommend` when recommend is true, then the scopes `scope_from` names (a dotted key of this schema), then `also`, then the scopes each dotted key in `also_from` names (read there, never copied), then any other scope found missing, each once and in that order, in one --scope; the line is `line` with those filled in. One function per repo builds it (my-second-brain registry.py login_line and its verb `login-line`; breakthrough-company-os its own), and both run `cases`. `app` says where the login's app enables the scopes: Lark cannot grant a login a scope its app has not enabled.",
+    "line": "lark-cli auth login --profile <p>[ --recommend] --scope \"<scopes>\" --no-wait --json",
+    "founder": {"recommend": true, "scope_from": "founder_login.scope", "also": [], "also_from": ["logins.remote_port.also"], "who": "the Chief's own company login (Station 5), one login for the Chief's whole path: it carries the Remote Port's reads (also_from), so the Remote Port never needs a second login", "app": "the Chief's own lark-cli app, made by `config init --new`; Station 5 batch imports this whole list into it as user scopes (`registry.py scopes --for chief`) and reads it back with `lark-cli auth scopes --profile <p>`"},
+    "joiner": {"recommend": true, "scope_from": "founder_login.scope", "also": [], "who": "a joiner's (a Lead's) own company login (their Station 5)", "app": "the app the Chief made for them, its user scopes set from hod_app_scopes (`registry.py scopes --for lead`), which holds founder_login"},
+    "remote_port": {"recommend": true, "scope_from": "founder_login.scope", "also": ["im:message.p2p_msg:get_as_user", "im:message.group_msg:get_as_user", "im:message.reactions:read", "im:message:readonly"], "who": "the person's own company login, read back by their Remote Port (its read-back is `im +messages-mget --as user`, which needs im:message:readonly; --recommend holds it, and the line names it anyway)", "app": "the person's own lark-cli app (Chief or joiner)"},
+    "gate_person": {"recommend": false, "scope_from": "gate_bot_scopes.person", "also": [], "who": "a speaker's or an Approver's own login on a Gate bot's app", "app": "the Gate bot's app, its user scopes set from gate_bot_scopes.person (`registry.py scopes --for gate`)"},
+    "watcher_confirmer": {"recommend": false, "scope": ["base:app:read", "base:table:read", "base:field:read", "base:record:read", "base:record:create"], "also": [], "who": "a Watcher Confirmer's own login on this computer's Watcher app", "app": "the Watcher app; breakthrough-company-os scripts/watcher/daemon/scopes.json carries the same five"},
+    "cases": [
+      {"login": "founder", "profile": "hcos-founder", "missing": [], "line": "lark-cli auth login --profile hcos-founder --recommend --scope \"drive:drive:readonly wiki:wiki contact:contact.base:readonly im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:message.reactions:read im:message:readonly\" --no-wait --json", "why": "The Chief's whole line: founder_login's scopes, then the Remote Port's reads, so one login serves the whole path."},
+      {"login": "founder", "profile": "hcos-founder", "missing": ["wiki:wiki", "contact:contact.base:readonly"], "line": "lark-cli auth login --profile hcos-founder --recommend --scope \"drive:drive:readonly wiki:wiki contact:contact.base:readonly im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:message.reactions:read im:message:readonly\" --no-wait --json", "why": "Seen on a real tenant: login-check asked for these two alone, which would have dropped drive:drive:readonly. The whole line asks for all of it."},
+      {"login": "founder", "profile": "acme", "missing": ["im:message.send_as_user"], "line": "lark-cli auth login --profile acme --recommend --scope \"drive:drive:readonly wiki:wiki contact:contact.base:readonly im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:message.reactions:read im:message:readonly im:message.send_as_user\" --no-wait --json", "why": "A scope found missing that is not on the login's list goes at the end, after the whole list."},
+      {"login": "joiner", "profile": "acme-joiner", "missing": [], "line": "lark-cli auth login --profile acme-joiner --recommend --scope \"drive:drive:readonly wiki:wiki contact:contact.base:readonly\" --no-wait --json", "why": "A joiner logs in with the Chief's list, on the app the Chief enabled with hod_app_scopes."},
+      {"login": "remote_port", "profile": "hcos-founder", "missing": ["im:message.reactions:read"], "line": "lark-cli auth login --profile hcos-founder --recommend --scope \"drive:drive:readonly wiki:wiki contact:contact.base:readonly im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:message.reactions:read im:message:readonly\" --no-wait --json", "why": "The Remote Port reads back as the person's own company login: the whole company line plus its four reads, each once."},
+      {"login": "gate_person", "profile": "gate-j2", "missing": [], "line": "lark-cli auth login --profile gate-j2 --scope \"base:app:read base:table:read base:field:read base:record:read base:record:create base:record:update base:view:read\" --no-wait --json", "why": "A speaker's or an Approver's login on a Gate bot's app: exactly gate_bot_scopes.person, never --recommend (a login holding more is refused)."},
+      {"login": "gate_person", "profile": "gate-j2", "missing": ["base:record:update"], "line": "lark-cli auth login --profile gate-j2 --scope \"base:app:read base:table:read base:field:read base:record:read base:record:create base:record:update base:view:read\" --no-wait --json", "why": "Missing one of its own list: the whole list again, not that one alone."},
+      {"login": "watcher_confirmer", "profile": "watch-lim", "missing": [], "line": "lark-cli auth login --profile watch-lim --scope \"base:app:read base:table:read base:field:read base:record:read base:record:create\" --no-wait --json", "why": "A Watcher Confirmer's login: the five, never --recommend."}
+    ]
+  },
+  "scope_check": {
+    "about": "How an app's scopes are compared with its list. The console's Batch import only adds ('will not affect the previously requested or added scopes', in the console's own words), so after an import the owner opens the app's Export, removes every scope not on the list (and publishes a new version if the console asks for one), and the Export is compared: `registry.py scopes --check <export.json> --for <kind>` (my-second-brain) and breakthrough-company-os lark_api.py's own verb, both from this block. An Export is {\"scopes\": {\"tenant\": [...], \"user\": [...]}}; each side is compared on its own. extra: on the app, not on the list, not tolerated. missing: on the list, not on the app, by exact name (scope_supersets never counts here). For a kind in minimum_only the list is a floor and no extra is named. Each case builds its Export from the kind's list with `add` and `drop` per side, and must name exactly `extra` and `missing`. For the Chief's and a joiner's own app, lark-cli 1.0.97 reads the enabled user scopes itself (`lark-cli auth scopes --profile <p>`, its answer's userScopes), so no paste is needed there; a bot app has no profile, so its Export is pasted for the by-hand compare. A machine's own check (the Auditor, the Gate bot, the Support bot, the backup) reads its app's tenant scopes from Lark itself: `GET /open-apis/application/v6/scopes` as the app (`--as bot`), only `scope_type` tenant entries judged, `grant_status` 1 granted and any other requested. A refused, empty or odd answer is \"not checked: <why>\", never a pass. `lark-cli auth scopes` is not used there: it is refused with credentials passed in from outside.",
+    "lists": {"gate": "gate_bot_scopes", "support": "support_bot_scopes", "auditor": "auditor_scopes", "heartbeat": "heartbeat_scopes", "backup": "backup_scopes", "hod": "hod_app_scopes", "founder": "founder_login"},
+    "tolerated": ["auth:user.id:read", "offline_access"],
+    "minimum_only": ["founder"],
+    "publish_rule": "If the console then shows a version to publish, create it and publish it (on Lark the company's admin approves it); if the change already shows as on, there is nothing to publish or wait for.",
+    "publish_rule_plan": "On one real tenant every import and removal took effect at once with no version, while an older app on another waited on one; this sentence is true on both.",
+    "export_rule": "Before Export, clear the scope search box: the console's Export copies only the scopes the search box shows.",
+    "export_rule_plan": "Seen on a real tenant: a search for the scope just removed was left in the box, and the Export pasted back held two scopes.",
+    "filtered_below": 0.5,
+    "filtered_about": "An Export with no EXTRA and fewer than filtered_below of the list's scopes (both sides counted) is said to look filtered: its MISSING lines are then most likely the search box's doing, not the app's.",
+    "cases": [
+      {"for": "gate", "add": {"tenant": ["im:chat:create", "im:message:send_multi_users", "docx:document:write_only"], "user": ["offline_access"]}, "drop": {"tenant": ["im:message.group_msg"]}, "extra": {"tenant": ["im:chat:create", "im:message:send_multi_users", "docx:document:write_only"], "user": []}, "missing": {"tenant": ["im:message.group_msg"], "user": []}, "why": "Seen on a real tenant: the Gate app held 27 tenant scopes beyond its list after a batch import; three of them here. offline_access is Lark's own and tolerated. The list now holds im:message.group_msg (catch-up), which that Export lacked: it now also reads MISSING."},
+      {"for": "gate", "add": {"user": ["offline_access"]}, "drop": {"tenant": ["im:message.group_msg"]}, "extra": {"tenant": [], "user": []}, "missing": {"tenant": ["im:message.group_msg"], "user": []}, "why": "Seen on a real tenant: the Gate app after the extras were removed by hand, the list as it was then, exactly, plus Lark's own offline_access in user, which is tolerated. The list now holds im:message.group_msg (catch-up), which that Export lacks, so it now FAILs with im:message.group_msg MISSING: the owner adds it (and publishes a new version if the console asks for one)."},
+      {"for": "auditor", "add": {"tenant": ["docs:permission.setting:readonly", "wiki:space:retrieve"]}, "drop": {}, "extra": {"tenant": ["docs:permission.setting:readonly", "wiki:space:retrieve"], "user": []}, "missing": {"tenant": [], "user": []}, "why": "Seen on a real tenant: the Auditor's Export after a batch import still held the two scopes an earlier list had and this one dropped."},
+      {"for": "support", "add": {}, "drop": {"tenant": ["base:record:read"]}, "extra": {"tenant": [], "user": []}, "missing": {"tenant": ["base:record:read"], "user": []}, "why": "A scope on the list the app does not hold is named as missing."},
+      {"for": "auditor", "add": {"user": ["base:table:read"]}, "drop": {"tenant": ["base:table:read"]}, "extra": {"tenant": [], "user": ["base:table:read"]}, "missing": {"tenant": ["base:table:read"], "user": []}, "why": "A tenant scope ticked as a user scope is both: missing where it belongs, extra where it is."},
+      {"for": "hod", "add": {"user": ["drive:drive"]}, "drop": {"user": ["drive:drive:readonly"]}, "extra": {"tenant": [], "user": ["drive:drive"]}, "missing": {"tenant": [], "user": ["drive:drive:readonly"]}, "why": "scope_supersets counts for a login, never for an app: the login line asks drive:drive:readonly by name."},
+      {"for": "founder", "add": {"user": ["im:message.send_as_user", "calendar:calendar:read"]}, "drop": {}, "extra": {"tenant": [], "user": []}, "missing": {"tenant": [], "user": []}, "why": "The Chief's app holds everything --recommend asks for as well (223 user scopes on a real tenant), so for it the list is a minimum: no extras are named."},
+      {"for": "founder", "add": {"user": ["drive:drive"]}, "drop": {"user": ["drive:drive:readonly"]}, "extra": {"tenant": [], "user": []}, "missing": {"tenant": [], "user": ["drive:drive:readonly"]}, "why": "Seen on a real tenant: the Chief's app enabled drive:drive but not drive:drive:readonly, so no login could be granted it."},
+      {"for": "gate", "add": {"tenant": ["im:chat:create", "docx:document:write_only"], "user": ["offline_access"]}, "drop": {}, "extra": {"tenant": ["im:chat:create", "docx:document:write_only"], "user": []}, "missing": {"tenant": [], "user": []}, "why": "Batch import only adds, so scopes the app held before stay; two of the 27 Gate extras seen on a real tenant"},
+      {"for": "gate", "add": {}, "drop": {"tenant": ["wiki:space:retrieve"]}, "extra": {"tenant": [], "user": []}, "missing": {"tenant": ["wiki:space:retrieve"], "user": []}, "why": "the fence's scope taken off the Gate app"},
+      {"for": "support", "add": {"user": ["base:app:read", "offline_access"]}, "drop": {}, "extra": {"tenant": [], "user": ["base:app:read"]}, "missing": {"tenant": [], "user": []}, "why": "an app with no person list holds a user scope: extra (offline_access, Lark's own, is not)"},
+      {"for": "auditor", "add": {"tenant": ["drive:drive:readonly"]}, "drop": {}, "extra": {"tenant": ["drive:drive:readonly"], "user": []}, "missing": {"tenant": [], "user": []}, "why": "the link sharing scope an earlier Auditor list held: the Auditor no longer reads sharing, and batch import only adds, so an app set up before keeps it until the owner takes it off by hand"},
+      {"for": "heartbeat", "add": {}, "drop": {"tenant": ["base:app:read"]}, "extra": {"tenant": [], "user": []}, "missing": {"tenant": ["base:app:read"], "user": []}, "why": "The heartbeat app with the six base scopes only: on a real tenant base +base-get was refused 99991672 until base:app:read was added."},
+      {"for": "backup", "add": {"tenant": ["base:record:update"]}, "drop": {"tenant": ["docs:document.media:download"]}, "extra": {"tenant": ["base:record:update"], "user": []}, "missing": {"tenant": ["docs:document.media:download"], "user": []}, "why": "Without docs:document.media:download every attachment download is refused 99991672; base:record:update can write, so the Backup app must never hold it (backup.py refuses to run)."}
+    ]
+  },
+  "support_bot_keychain": {
+    "about": "Where the Support bot's App Secret lives: one login Keychain item, typed by the owner or the Super Admin in Terminal. The same rule as pipe_keychain, read by both sides (register-machine writes the Key location; breakthrough-company-os's Support bot reads the key). The slug is made from the Support bot's Name, with this block's own `empty`. A company has one Support bot at a time: register-machine refuses a second one that is not removed.",
+    "plan": "I; S4 (1); S6; S8",
+    "service": "breakthrough-company-os",
+    "account": "support-bot-{slug}",
+    "slug_from": "Name",
+    "slug_empty": "support-bot",
+    "examples": {"Support bot": "support-bot-support-bot", "\u652f\u63f4 bot": "support-bot-bot-ce92f1"}
+  },
+  "auditor_keychain": {
+    "about": "Where the Auditor's App Secret lives: one login Keychain item, typed by the owner or the Super Admin in Terminal. The Auditor holds the widest read right in the company (every subtree root shared to it, the Data Hub read-only), so its key is recorded like every other. The same rule as pipe_keychain, read by both sides. The slug is made from the Auditor's Name, with this block's own `empty`. A company has one Auditor at a time: register-machine refuses a second one that is not removed.",
+    "plan": "Q3; I; P; S4 (1)",
+    "service": "breakthrough-company-os",
+    "account": "auditor-{slug}",
+    "slug_from": "Name",
+    "slug_empty": "auditor",
+    "examples": {"Auditor": "auditor-auditor", "\u7a3d\u6838\u5458": "auditor-auditor-23da7d"}
+  },
+  "company_computer_keychain": {
+    "about": "Where the company computer's own heartbeat app keeps its App Secret: one key per computer, in the bot user's key files (a file per item, same service and account names as a Keychain item), typed by the owner through the fixed install-key script. The account is account_prefix plus the computer's slug, made by pipe_keychain's slug rule. Read by breakthrough-company-os's company_computer.py (heartbeat_keychain) and listed by its key_list.",
+    "plan": "Q1; I; S8",
+    "service": "breakthrough-company-os",
+    "account_prefix": "computer-",
+    "slug": "pipe_keychain"
+  },
+  "gate_source_stamp": {
+    "about": "Every Source table a Gate bot adds rows to carries these two columns. Added by `org.py stamp-gate-table`; register-machine refuses a Gate bot whose Actions create rows in a Source table without them. Source Ref has the same name and type as the Watcher's, so a table both write to carries one Source Ref. Only the Gate bot writes them, as the person who pressed.",
+    "plan": "Q7 (the Plan 310 (1) draft); D; \u51fa\u5382\u786c\u95f8 (dedupe by message_id)",
+    "fields": [
+      {
+        "name": "Source Ref",
+        "lark": {"name": "Source Ref", "type": "text", "description": "Where a Gate bot or a Watcher read this row: the chat and the message's own id, or the Intake row. One row per Source Ref, never a second. Empty on a row a person added by hand."}
+      },
+      {
+        "name": "Void",
+        "lark": {"name": "Void", "type": "checkbox", "description": "Ticked by the Gate bot when the person who pressed the card takes the write back: first-level writes only (never one that was approved or touches money), only the presser, once, within 24 hours. The row is never deleted; every reader skips a void row."}
+      }
+    ]
+  },
+  "staff_roles": {
+    "about": "The custom roles a company in organization mode puts on the Data Hub's advanced permissions (Pro), derived by `org.py staff-roles` from the Table Registry and each table's live columns, never typed by hand: Staff and Manager, plus Approver for the tables whose Approval needs a yes. Each Staff Roster Role maps to one data role (roster_roles), one per person; the Chief owns the Base and is in none. Approver is held on top of a data role, by the people the Table Registry names as a table's Approver and Backup approver (members_from). No role here, and no verb anywhere, gives anyone but the Chief full access (manage) to the Data Hub. lark-cli 1.0.97 has no command that puts a person in a role, so `org.py people-add` and `staff-roles --apply` name each role and print the Chief's manual steps (on a role change, both: out of the old role, into the new one). Nor can lark-cli read who is in a role (1.0.97 has no member verb), so `staff-roles --apply` keeps, in the Chief's state file at staff_roles_told, the people it told them to put in each role; the next dry run and apply tell them to take out anyone in that record the Table Registry no longer names; the record keeps each person so told, marked take_out, through the next apply after that one, which says it is the last; and every run asks them to read each role's member list by eye, Approver above all. Each person is named by the Staff Roster's Name, as the sharing sweep names them, and by the Table Registry cell's name only when the roster does not hold them.",
+    "plan": "K and its hole fix (test B: the Owner lock does not hold when a row is added; the Auditor reports Owner differs from Created by); M; U6; U9; Q7; Q10; Q13; Q16",
+    "base": "data_hub",
+    "row_rule": "Created by contains the current user, or Owner contains the current user",
+    "roles": {
+      "Staff": {
+        "roster_roles": ["Staff"],
+        "rules": [
+          "A Source table whose Approval needs nothing on creates (first level): edit; may add rows, never delete; sees and edits only rows of the row_rule; every column it may fill when adding and never change after, except a column no Approval line covers (changed on the person's own card) and Void, which it may edit on those rows; Owner is fill-only (Lark forces at least that on a column the row rule reads; the Auditor reports the rest), and so are a machine's receipt columns (Source Ref, Source Note), so the key a machine never writes twice cannot be changed; formula, lookup, auto number and system columns are read-only.",
+          "A Source table whose Approval covers creates, or whose Approval does not read (fail closed): read-only, rows of the row_rule only, adds nothing.",
+          "A Mirror table: no access (a Mirror's rows are nobody's own, so the own-rows rule has nothing to match), unless the Chief ticked its Table Registry 'Staff may read': then read-only, every row, nothing added or changed. A column that must stay hidden from Staff keeps its table out of the Mirror in v1 (no column-level hiding).",
+          "A table not in the Table Registry: no access. Copying and downloading the Base: off."
+        ]
+      },
+      "Manager": {
+        "roster_roles": ["Lead", "Manager"],
+        "rules": [
+          "Every Source table: edit, every row; may add rows, never delete (a row is voided, never removed); a machine's receipt columns are fill-only; formula, lookup, auto number and system columns are read-only.",
+          "A column the table's Approval says needs a yes to change ('changes <field>', a condition included) is read-only, and every column is when any change needs one ('changes'); where a new row needs a yes ('creates', or an Approval that does not read), Manager adds no rows there, and that table's receipt columns and Void are read-only too. The table's other columns stay editable. A manager changes money through a change request, like staff.",
+          "Every Mirror table: read-only, every row (only its Pipe writes it).",
+          "Never manage: a Manager cannot build or change a table (a Lead files a Request of kind New table). Copying and downloading the Base: off."
+        ]
+      },
+      "Approver": {
+        "roster_roles": [],
+        "members_from": ["Approver", "Backup approver"],
+        "rules": [
+          "Only the tables whose Approval needs a yes, every row: the columns a change needs a yes for may be changed (every column, when any change does); where a new row needs a yes, it may add rows, filling every other column once; nothing else changes. This is what an Approver's own login writes when they press. Tables with no Approval: not in this role (its people keep their data role there).",
+          "Its people: whoever the Table Registry names as that table's Approver and Backup approver; the Base owner needs no role. One role named 'Approver' when every such table names the same people; otherwise one per set of people, named 'Approver (<tables>)', so nobody holds a money column of a table they do not approve. A role so named that the derivation no longer gives is set to no access on every table by `staff-roles --apply`.",
+          "Never manage, and copying and downloading the Base: off."
+        ]
+      }
+    }
+  },
+  "join_ticket": {
+    "about": "The ticket the Chief's Session issues when a Lead joins, and the Lead's Session reads to join: `org.py issue-ticket` writes it, `org.py read-ticket` reads it. It says where the company is, never how to get in: no secret, no App Secret, no login of anyone's. Reading it with the Lead's own lark-cli profile: the registry reads (join, and the Lead's own state file is written from what Lark returns, which closes the gap that a joiner had no way to rebuild it); Lark refuses (stop, ask the Chief for access); the registry is not found (stop, wrong ticket). Never create anything because something could not be seen.",
+    "plan": "C; Plan 307 (no verb rebuilt the state file from Lark); S4 (2); Q10",
+    "ticket_version": 1,
+    "fields": {
+      "ticket_version": "this block's ticket_version",
+      "company": "the company name, as in the Chief's state file",
+      "tenant_key": "the tenant the registry lives in; read-ticket refuses a profile acting in another",
+      "registry_base": "the registry Base token",
+      "operations_base": "the Operations Base token",
+      "brain": "the Lead's Brain Registry name",
+      "union_id": "the Lead's union_id; read-ticket refuses a profile acting as anyone else",
+      "subtree_root": "the Lead's wiki subtree root (a URL), when the Chief has made it",
+      "management_group": "the chat ID (oc_...) of the management group every Lead reads the company's subtrees through, when it exists",
+      "issued_on": "YYYY-MM-DD",
+      "issued_by": "the Chief's name"
+    }
+  },
+  "watcher_source_stamp": {
+    "about": "Every Source table a Watcher adds rows to carries these two columns, so anyone can see where a row came from without the owner's computer. Added by `registry.py stamp-watcher-table`; register-machine refuses a Watcher whose Actions name a Source table without them. Only a Watcher writes them; a person adding a row by hand leaves them empty. A Watcher checks Source Ref before every write and never writes a second row with the same one.",
+    "plan": "U40 (6); U16; U26",
+    "fields": [
+      {
+        "name": "Source Ref",
+        "lark": {"name": "Source Ref", "type": "text", "description": "Where a Watcher read this row: the chat and the message's own id, or the Intake row. One row per Source Ref, never a second. Empty on a row a person added by hand."}
+      },
+      {
+        "name": "Source Note",
+        "lark": {"name": "Source Note", "type": "text", "description": "Written by the Watcher: what the row was read from (a message, a photo, a PDF, a form), a short quote of the sender's words, and which fields were read from an image or changed by the person who pressed. Never a value the row does not show."}
+      }
+    ]
+  },
+  "intake_table_stamp": {
+    "about": "Every Intake Table in the Intake Base carries these four receipt columns. Added by `registry.py stamp-intake-table` before its form goes out. Only the table's Watcher writes them; a person filling the form never sees them. An Intake row is never deleted and never changed beyond these four.",
+    "plan": "U40 (5); U7",
+    "fields": [
+      {
+        "name": "Intake Status",
+        "lark": {"name": "Intake Status", "type": "select", "multiple": false, "options": [{"name": "Drafted", "hue": "Orange"}, {"name": "Written", "hue": "Green"}, {"name": "Returned", "hue": "Gray"}, {"name": "Expired", "hue": "Red"}], "description": "Empty: not read yet. Drafted: on a Confirmation Card. Written: in the Data Hub (Data Hub record says where). Returned: the person on the card sent it back; it is never written. Expired: nobody pressed within 7 days; it is never written."}
+      },
+      {
+        "name": "Data Hub record",
+        "lark": {"name": "Data Hub record", "type": "text", "description": "Written by the Watcher once the record is in the Data Hub and read back: the table and the record's id."}
+      },
+      {
+        "name": "Handled by",
+        "lark": {"name": "Handled by", "type": "user", "multiple": false, "description": "Written by the Watcher: who pressed the card that wrote or returned this row."}
+      },
+      {
+        "name": "Handled at",
+        "lark": {"name": "Handled at", "type": "datetime", "style": {"format": "yyyy-MM-dd HH:mm"}, "description": "Written by the Watcher: when this row was written, returned or expired."}
+      }
+    ]
+  },
+  "mirror_table_stamp": {
+    "about": "Every Mirror table in the Data Hub carries these four receipt columns, so anyone can see where a row came from and how old its copy is. Added by `registry.py stamp-mirror-table` (Station 6 CP3 calls it). Only the table's Pipe writes them. A Pipe never makes or changes a column, and refuses a Mirror whose four columns differ from these.",
+    "plan": "U37 (1); schema-design skill R16 and pattern 8; U9; U35",
+    "fields": [
+      {
+        "name": "Source Ref",
+        "lark": {"name": "Source Ref", "type": "text", "description": "The software's own number for this record (invoice number, order number). The Pipe matches rows on it: one row per Source Ref, never a second."}
+      },
+      {
+        "name": "Sync Status",
+        "lark": {"name": "Sync Status", "type": "select", "multiple": false, "options": [{"name": "Imported by hand", "hue": "Gray"}, {"name": "Synced", "hue": "Green"}, {"name": "Error", "hue": "Red"}], "description": "Imported by hand: copied from an export by a person. Synced: copied by the Pipe. Error: the Pipe could not copy this row, and Sync Note says why."}
+      },
+      {
+        "name": "Last Synced",
+        "lark": {"name": "Last Synced", "type": "datetime", "style": {"format": "yyyy-MM-dd HH:mm"}, "description": "When this row's copy was taken. Written only when the copy changes, so it means: this version was taken at this time. Whether the Pipe is still running is not read here."}
+      },
+      {
+        "name": "Sync Note",
+        "lark": {"name": "Sync Note", "type": "text", "description": "Empty when all is well. Says in plain words why a row is Error, or that the row is no longer in the software's latest copy and since when. Never holds a copied value."}
+      }
+    ]
+  },
+  "source_table_stamp": {
+    "about": "Every Source table in the Data Hub is born with these three columns. Added by `registry.py stamp-source-table` (Station 6 calls it). Created by and Last modified by are system columns nobody can forge; Owner is filled by a manager or a Pipe.",
+    "plan": "data-hub v3 decision, item 2; K (hole fix, test B fallback); T8",
+    "fields": [
+      {
+        "name": "Owner",
+        "solo": "the Chief",
+        "lark": {"name": "Owner", "type": "user", "multiple": false, "description": "Who this record belongs to. Staff rows are visible to a staff member when they created the row or are its Owner. Lark cannot stop staff filling this when they add a row, so the auditor reports rows where Owner differs from Created by and the creator is staff."}
+      },
+      {
+        "name": "Created by",
+        "lark": {"name": "Created by", "type": "created_by", "description": "System column: who created the row. Cannot be forged."}
+      },
+      {
+        "name": "Last modified by",
+        "lark": {"name": "Last modified by", "type": "updated_by", "description": "System column: who last changed the row. Cannot be forged."}
+      }
+    ]
+  }
+}

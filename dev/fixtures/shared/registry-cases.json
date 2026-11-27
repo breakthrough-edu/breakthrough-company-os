@@ -1,0 +1,579 @@
+{
+ "about": "One set of cases run by both registry readers: shared/registry.mjs (dev/fixtures/shared/unit.mjs) and shared/registry_rules.py (dev/shared-accept.py part U). Expected grants list verb, table, field and view only.",
+ "actions": [
+  {
+   "kind": "Gate bot",
+   "text": "answers\nsuggests\nreports",
+   "grants": [
+    {
+     "verb": "answers"
+    },
+    {
+     "verb": "suggests"
+    },
+    {
+     "verb": "reports"
+    }
+   ],
+   "bad": 0,
+   "why": "the three items that take nothing"
+  },
+  {
+   "kind": "Gate bot",
+   "text": "creates  Orders \nreads Orders\nchanges Orders (Status)\nchanges Customers\nshows Orders (This week)",
+   "grants": [
+    {
+     "verb": "creates",
+     "table": "Orders"
+    },
+    {
+     "verb": "reads",
+     "table": "Orders"
+    },
+    {
+     "verb": "changes",
+     "table": "Orders",
+     "field": "Status"
+    },
+    {
+     "verb": "changes",
+     "table": "Customers"
+    },
+    {
+     "verb": "shows",
+     "table": "Orders",
+     "view": "This week"
+    }
+   ],
+   "bad": 0,
+   "why": "table items; spaces squashed; changes with and without a field"
+  },
+  {
+   "kind": "Gate bot",
+   "text": "shows Orders",
+   "grants": [],
+   "bad": 1,
+   "why": "shows needs a view"
+  },
+  {
+   "kind": "Gate bot",
+   "text": "answers Orders",
+   "grants": [],
+   "bad": 1,
+   "why": "answers takes nothing"
+  },
+  {
+   "kind": "Gate bot",
+   "text": "creates Orders (Status)",
+   "grants": [],
+   "bad": 1,
+   "why": "creates takes no brackets"
+  },
+  {
+   "kind": "Gate bot",
+   "text": "changes Orders ()",
+   "grants": [],
+   "bad": 1,
+   "why": "empty brackets"
+  },
+  {
+   "kind": "Gate bot",
+   "text": "deletes Orders",
+   "grants": [],
+   "bad": 1,
+   "why": "not a verb"
+  },
+  {
+   "kind": "Gate bot",
+   "text": "Creates Orders",
+   "grants": [],
+   "bad": 1,
+   "why": "verbs are lower case, as the grammar writes them"
+  },
+  {
+   "kind": "Gate bot",
+   "text": "reads",
+   "grants": [],
+   "bad": 1,
+   "why": "reads needs a table"
+  },
+  {
+   "kind": "Gate bot",
+   "text": "\n\n  \n",
+   "grants": [],
+   "bad": 0,
+   "why": "blank lines are nothing"
+  },
+  {
+   "kind": "Gate bot",
+   "text": "shows 订单 (本周 新单)\ncreates 订单 表",
+   "grants": [
+    {
+     "verb": "shows",
+     "table": "订单",
+     "view": "本周 新单"
+    },
+    {
+     "verb": "creates",
+     "table": "订单 表"
+    }
+   ],
+   "bad": 0,
+   "why": "names in Chinese, a view with a space"
+  },
+  {
+   "kind": "Pipe",
+   "text": "creates Xero Invoices\nchanges Xero Invoices (Amount)\nanswers",
+   "grants": [
+    {
+     "verb": "creates",
+     "table": "Xero Invoices"
+    },
+    {
+     "verb": "changes",
+     "table": "Xero Invoices",
+     "field": "Amount"
+    }
+   ],
+   "bad": 1,
+   "why": "a Pipe may not answer"
+  },
+  {
+   "kind": "Watcher",
+   "text": "creates Orders\nchanges Orders",
+   "grants": [
+    {
+     "verb": "creates",
+     "table": "Orders"
+    }
+   ],
+   "bad": 1,
+   "why": "a Watcher only creates"
+  },
+  {
+   "kind": "Support bot",
+   "text": "reports",
+   "grants": [],
+   "bad": 1,
+   "why": "a Support bot has no Actions"
+  },
+  {
+   "kind": "Auditor",
+   "text": "",
+   "grants": [],
+   "bad": 0,
+   "why": "an empty cell"
+  },
+  {
+   "kind": "Remote Port",
+   "text": "answers",
+   "grants": [],
+   "bad": 1,
+   "why": "a Remote Port has no Actions"
+  },
+  {
+   "kind": "Robot",
+   "text": "creates Orders",
+   "grants": [],
+   "bad": 1,
+   "why": "not a kind"
+  }
+ ],
+ "info": [
+  {
+   "rows": [
+    {
+     "Schema version": 1,
+     "Data Hub base": "hub"
+    }
+   ],
+   "dataHub": "hub",
+   "code": null
+  },
+  {
+   "rows": [
+    {
+     "Schema version": "1",
+     "Data Hub base": "hub"
+    }
+   ],
+   "dataHub": null,
+   "code": null
+  },
+  {
+   "rows": [],
+   "dataHub": "hub",
+   "code": "info-rows"
+  },
+  {
+   "rows": [
+    {
+     "Schema version": 1
+    },
+    {
+     "Schema version": 1
+    }
+   ],
+   "dataHub": null,
+   "code": "info-rows"
+  },
+  {
+   "rows": [
+    {
+     "Schema version": 0,
+     "Data Hub base": "hub"
+    }
+   ],
+   "dataHub": "hub",
+   "code": "schema-older"
+  },
+  {
+   "rows": [
+    {
+     "Schema version": "",
+     "Data Hub base": "hub"
+    }
+   ],
+   "dataHub": "hub",
+   "code": "schema-older"
+  },
+  {
+   "rows": [
+    {
+     "Schema version": 2,
+     "Data Hub base": "hub"
+    }
+   ],
+   "dataHub": "hub",
+   "code": "schema-newer"
+  },
+  {
+   "rows": [
+    {
+     "Schema version": 1,
+     "Data Hub base": "other"
+    }
+   ],
+   "dataHub": "hub",
+   "code": "hub"
+  }
+ ],
+ "own": [
+  {
+   "rows": [
+    {
+     "id": "rec_Sales_gate_bot",
+     "fields": {
+      "Name": "Sales gate bot",
+      "Kind": [
+       "Gate bot"
+      ]
+     }
+    }
+   ],
+   "name": "sales  GATE bot",
+   "kind": "Gate bot",
+   "code": null
+  },
+  {
+   "rows": [
+    {
+     "id": "rec_Sales_gate_bot",
+     "fields": {
+      "Name": "Sales gate bot",
+      "Kind": [
+       "Gate bot"
+      ]
+     }
+    },
+    {
+     "id": "rec_Sales_gate_bot_",
+     "fields": {
+      "Name": "Sales gate bot ",
+      "Kind": [
+       "Gate bot"
+      ]
+     }
+    }
+   ],
+   "name": "Sales gate bot",
+   "kind": "Gate bot",
+   "code": "count"
+  },
+  {
+   "rows": [],
+   "name": "Sales gate bot",
+   "kind": "Gate bot",
+   "code": "count"
+  },
+  {
+   "rows": [
+    {
+     "id": "rec_Sales_gate_bot",
+     "fields": {
+      "Name": "Sales gate bot",
+      "Kind": [
+       "Gate bot"
+      ],
+      "Removed on": "2026-11-01"
+     }
+    }
+   ],
+   "name": "Sales gate bot",
+   "kind": "Gate bot",
+   "code": "removed"
+  },
+  {
+   "rows": [
+    {
+     "id": "rec_Sales_gate_bot",
+     "fields": {
+      "Name": "Sales gate bot",
+      "Kind": [
+       "Pipe"
+      ]
+     }
+    }
+   ],
+   "name": "Sales gate bot",
+   "kind": "Gate bot",
+   "code": "kind"
+  },
+  {
+   "rows": [
+    {
+     "id": "rec_Support_bot",
+     "fields": {
+      "Name": "Support bot",
+      "Kind": [
+       {
+        "text": "Support bot"
+       }
+      ]
+     }
+    }
+   ],
+   "name": "Support bot",
+   "kind": "Support bot",
+   "code": null
+  }
+ ],
+ "staff": [
+  {
+   "id": "s1",
+   "fields": {
+    "Name": "Alex",
+    "Person": [
+     {
+      "id": "ou_alex"
+     }
+    ],
+    "Union ID": "on_alex",
+    "Role": [
+     "Chief"
+    ],
+    "Super Admin": true,
+    "Status": [
+     "Active"
+    ]
+   }
+  },
+  {
+   "id": "s2",
+   "fields": {
+    "Name": "Ali",
+    "Person": [
+     {
+      "id": "ou_ali"
+     }
+    ],
+    "Union ID": "on_ali",
+    "Role": [
+     "Staff"
+    ],
+    "Super Admin": false,
+    "Status": [
+     "Active"
+    ]
+   }
+  },
+  {
+   "id": "s3",
+   "fields": {
+    "Name": "Old",
+    "Person": [
+     {
+      "id": "ou_old"
+     }
+    ],
+    "Union ID": "on_old",
+    "Role": [
+     "Staff"
+    ],
+    "Super Admin": true,
+    "Status": [
+     "Left"
+    ]
+   }
+  }
+ ],
+ "staff_cases": [
+  {
+   "union": "on_alex",
+   "id": "s1",
+   "person": "ou_alex"
+  },
+  {
+   "union": "on_ali",
+   "id": "s2",
+   "person": "ou_ali"
+  },
+  {
+   "union": "on_old",
+   "id": null,
+   "person": null
+  },
+  {
+   "union": "on_nobody",
+   "id": null,
+   "person": null
+  },
+  {
+   "union": "",
+   "id": null,
+   "person": null
+  }
+ ],
+ "state": {
+  "registry_base": {
+   "token": "reg"
+  },
+  "data_hub_base": {
+   "token": "hub"
+  },
+  "tables": {
+   "info": "tInfo",
+   "table": "tTable",
+   "machine": "tMachine",
+   "staff": "tStaff"
+  },
+  "operations_base": {
+   "token": "ops",
+   "name": "ZZ Operations"
+  },
+  "operations_tables": {
+   "requests": "tReq",
+   "health": "tHealth"
+  }
+ },
+ "reg": {
+  "base": "reg",
+  "tables": {
+   "info": "tInfo",
+   "table": "tTable",
+   "machine": "tMachine",
+   "staff": "tStaff"
+  },
+  "data_hub": "hub",
+  "operations": {
+   "base": "ops",
+   "requests": "tReq",
+   "health": "tHealth"
+  }
+ },
+ "plan": [
+  {
+   "rows": [
+    {
+     "Schema version": 1,
+     "Data Hub base": "hub",
+     "Lark plan": "pro"
+    }
+   ],
+   "plan": "pro",
+   "waits": false,
+   "why": "Pro, as setup writes it"
+  },
+  {
+   "rows": [
+    {
+     "Lark plan": [
+      "Starter"
+     ]
+    }
+   ],
+   "plan": "starter",
+   "waits": true,
+   "why": "a select cell, any case"
+  },
+  {
+   "rows": [
+    {
+     "Lark plan": {
+      "text": "Enterprise"
+     }
+    }
+   ],
+   "plan": "enterprise",
+   "waits": false,
+   "why": "a cell given as an object"
+  },
+  {
+   "rows": [
+    {
+     "Lark plan": "free"
+    }
+   ],
+   "plan": "starter",
+   "waits": true,
+   "why": "free is the starter plan"
+  },
+  {
+   "rows": [
+    {
+     "Lark plan": "business"
+    }
+   ],
+   "plan": "unknown",
+   "waits": true,
+   "why": "not one of Lark's three plans"
+  },
+  {
+   "rows": [
+    {
+     "Schema version": 1
+    }
+   ],
+   "plan": "unknown",
+   "waits": true,
+   "why": "no plan column (a registry made before R15)"
+  },
+  {
+   "rows": [
+    {
+     "Lark plan": ""
+    }
+   ],
+   "plan": "unknown",
+   "waits": true,
+   "why": "a blank cell"
+  },
+  {
+   "rows": [],
+   "plan": "unknown",
+   "waits": true,
+   "why": "no Registry Info row"
+  }
+ ],
+ "roles": [
+  {"cell": ["Founder"], "role": "Chief", "why": "an old Founder (a Base made before the rename) reads as Chief"},
+  {"cell": "HOD", "role": "Lead", "why": "an old HOD reads as Lead"},
+  {"cell": [{"text": "Chief"}], "role": "Chief", "why": "Chief reads as itself"},
+  {"cell": " Lead ", "role": "Lead", "why": "Lead reads as itself, spaces aside"},
+  {"cell": ["Manager"], "role": "Manager", "why": "an unchanged option reads as itself"},
+  {"cell": "Staff", "role": "Staff", "why": "Staff reads as itself"},
+  {"cell": null, "role": "", "why": "an empty cell is no role"},
+  {"cell": "founder", "role": "founder", "why": "only the exact old option names are read as new ones"},
+  {"cell": "constructor", "role": "constructor", "why": "a value that is not an option is itself, never a lookup"}
+ ]
+}

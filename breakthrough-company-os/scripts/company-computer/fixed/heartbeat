@@ -1,0 +1,479 @@
+#!/usr/bin/python3 -I
+"""heartbeat: one beat of the company computer.
+
+Runs as the bot user from a LaunchDaemon, every 600 seconds on the Lark free plan and every 60 on a
+paid plan (the kit's interval). Each beat:
+  1. asks every machine on this computer for its own `status` (the Pipe's, the Watcher's, the
+     backup's), and keeps only its name, a state word and an exit code (no copied value,
+     no message text ever leaves the machine's own log);
+  2. reads the newest usage reading, the rate_limit_event a bot's own Claude run saw, and works out the two lines: the weekly quota
+     at 80%, and extra usage the moment it starts (the event carries no amount, so the owner looks
+     at claude.ai). With the Claude route switch on, the month's spend from its per-run cost lines
+     (claude-cost/YYYY-MM.jsonl) against the key's monthly limit, unchanged;
+  3. overwrites this computer's one row in Machine Health (Operations Base) under the computer's
+     own app identity, never a person's login;
+  4. writes the same beat to a local file, which the fixed script `status` and the acceptance
+     script read.
+
+A stale row is judged off the machine, by a Lark Base automation on Machine Health (the Support
+bot lives and dies with this computer); this program only keeps the row fresh. A beat
+that cannot reach Lark still writes its local file and exits 3, so the row goes stale and the
+automation sounds, which is the point.
+
+The Machine Health column names are the registry contract's (registry-schema.json operations_tables.health),
+all in COLUMNS below and nowhere else; the first beat checks the table has them and stops with the
+list when it does not. The row holds numbers, names and plain words only: the 80% line (fixed, never a
+setting) is the Support bot's to judge from those numbers; the words of a warning go in Note.
+
+    heartbeat            one beat
+    heartbeat --dry-run  work out the beat and print it; write nothing anywhere
+
+EXIT 0 beat written and every machine ok · 6 beat written, something needs a look ·
+2 layout or configuration problem · 3 Lark refused or did not answer (local file still written)
+"""
+import datetime
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import bcos_common as C  # noqa: E402
+
+# [Machine Health, as the registry contract names it: every name is here and nowhere else]
+COLUMNS = {
+    "computer": ("Computer", "text"),                 # the key: Machine Registry's 'Machine' for this computer
+    "last_beat": ("Last beat", "datetime"),
+    "running": ("Running", "text"),                   # machine names, one per line
+    "stopped": ("Stopped", "text"),                   # 'name: reason' per line (paused, failed (exit 3), no answer)
+    "route": ("Login route", "select"),               # Subscription or API key; blank when the switch does not parse
+    "weekly": ("Weekly usage %", "number"),
+    "five_hour": ("Five-hour usage %", "number"),     # blank, never zero, when Claude does not give it
+    "extra_spent": ("Extra usage spent", "number"),
+    "extra_limit": ("Extra usage limit", "number"),
+    "key_spent": ("Key spend this month", "number"),
+    "key_limit": ("Key spend limit", "number"),
+    "usage_from": ("Usage from", "select"),           # rate_limit_event, or cost file on the API key route
+    "usage_at": ("Usage read at", "datetime"),        # when a bot's run saw the event; empty with no reading
+    "note": ("Note", "text"),                         # the problems and the warning words; empty when all is well
+}
+ROUTE_WORDS = {"subscription": "Subscription", "api-key": "API key"}
+REQUIRED = [v[0] for v in COLUMNS.values()]
+VERIFY_EVERY = 10  # beats between read-backs of the row: a row deleted by hand is back within ten beats
+OLD_AFTER_SECONDS = 24 * 3600  # a reading older than a day says its age in Note (it updates only when a bot runs)
+# After a boot, a machine that has not written its own status yet has not had its first
+# chance to start. For this long after the heartbeat's own first beat since the boot it reads "starting"
+# (in Running, as "<name> (starting)"), never "failed" in Stopped; after that it is judged as before.
+START_GRACE_SECONDS = 180
+# The backup asks Lark for its own scopes each night and writes the answer into its
+# last-run.json (in its local folder) as `scopes_checked`, a JSON boolean, beside a sentence for people. False (the
+# check could not run, or found an extra) puts one line in Note that starts with these words; the Support bot
+# knows them (support-bot/daemon/judge.mjs SCOPES_WORDS) and raises its alert from them, so change both together.
+# A last-run.json without the key (an older backup, a person's own login) says nothing.
+SCOPES_WORDS = "backup scopes not checked last night"
+# The extra usage line's words. The Support bot knows them (support-bot/daemon/judge.mjs
+# OVERAGE_WORDS) and raises its own alert from them, so change both together.
+OVERAGE_WORDS = "extra usage has started; open claude.ai to see the amount"
+
+
+def load_pipe(path):
+    spec = importlib.util.spec_from_file_location("pipe", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# [1. the machines]
+
+def boot_epoch(lay):
+    """When this computer booted (kern.boottime), in seconds, or None."""
+    code, so, se = C.run([lay["bins"]["sysctl"], "-n", "kern.boottime"])
+    m = re.search(r"sec\s*=\s*(\d+)", so or "")
+    return int(m.group(1)) if m else None
+
+
+def written_since(m, boot):
+    """Whether the machine wrote its own status file since the boot."""
+    try:
+        return os.path.getmtime(os.path.join(m.get("home") or "", "state", "status.json")) >= boot
+    except OSError:
+        return False
+
+
+def machine_states(lay, starting_since=None):
+    """Each machine's (name, state word, exit code, reason or None). `starting_since`: the boot time while
+    the first chance after it lasts; a machine that has not written its status since then is
+    "starting". A machine whose park record says parked is "parked", with its own status's reason, and
+    never "starting". A failed backup carries its last run's reason."""
+    paused = set((C.read_json(os.path.join(lay["paths"]["state"], "paused.json"), {}) or {}).get("paused", []))
+    out = []
+    for m in lay.get("machines", []):
+        if m["name"] in paused:
+            out.append((m["name"], "paused", None, None))
+            continue
+        st = C.own_status(lay, m, as_bot=False, timeout=60)  # the one reading, shared with accept and self-check
+        code = st["code"]
+        if code == 0:
+            out.append((m["name"], "ok", 0, None))
+        elif m["kind"] in ("pipe", "auditor") and code == 5:
+            out.append((m["name"], "not run yet", 5, None))
+        elif st["parked"]:
+            out.append((m["name"], "parked", code, C.reason_of(st["said"]) or None))
+        elif starting_since and not written_since(m, starting_since):
+            out.append((m["name"], "starting", None, None))
+        elif code == 124 or code == 127:
+            out.append((m["name"], "no answer", None, None))
+        else:
+            out.append((m["name"], "failed", code, backup_failure(m) if m.get("kind") == "backup" else None))
+    return out
+
+
+def first_chance(lay, state, t, judged_at=None):
+    """The boot time while the first chance after it lasts, else None. The heartbeat notes its own first
+    beat since each boot in its state file: the FileVault unlock can come long after the boot itself, and
+    nothing on this computer runs before it. `judged_at`: the instant the extra beat was planned for,
+    when it is later than `t`."""
+    boot = boot_epoch(lay)
+    if not boot:
+        return None
+    if state.get("boot") != boot:
+        state["boot"], state["first_beat_since_boot"] = boot, C.iso(t)
+    first = C.parse_iso(state.get("first_beat_since_boot"))
+    at = max(t, judged_at) if judged_at else t
+    return boot if first and (at - first).total_seconds() < START_GRACE_SECONDS else None
+
+
+def extra_beat_at(lay, state, states, t):
+    """While a machine reads "starting", one more beat as soon as the first chance is
+    over, when the heartbeat's own next beat would come later (the free plan's 600 seconds), so "(starting)"
+    does not stand for a whole interval. At most one extra beat per boot. -> that instant, or None."""
+    if not any(x[1] == "starting" for x in states) or not state.get("boot") or state.get("extra_beat_boot") == state["boot"]:
+        return None
+    first = C.parse_iso(state.get("first_beat_since_boot"))
+    if not first:
+        return None
+    end = first + datetime.timedelta(seconds=START_GRACE_SECONDS)
+    if t + datetime.timedelta(seconds=C.heartbeat_every(lay)) <= end:
+        return None
+    state["extra_beat_boot"] = state["boot"]
+    return end
+
+
+def stopped_words(s, c, why):
+    """'failed (exit 3)', 'parked (exit 2): <its reason>', 'paused', 'no answer'."""
+    return "%s%s%s" % (s, (" (exit %s)" % c) if s in ("failed", "parked") and c is not None else "", (": %s" % why) if why else "")
+
+
+def machines_text(states):
+    if not states:
+        return "no machine installed yet"
+    return " · ".join("%s %s" % (n, stopped_words(s, c, why)) for n, s, c, why in states)
+
+
+UP = ("ok", "not run yet", "starting")
+
+
+def running_stopped(states):
+    """-> (Running, Stopped) for the row: names only (a machine still starting after a boot as
+    "<name> (starting)"), and a reason in plain words for each stopped one."""
+    run = ["%s (starting)" % n if s == "starting" else n for n, s, _c, _w in states if s in UP]
+    stop = ["%s: %s" % (n, stopped_words(s, c, why)) for n, s, c, why in states if s not in UP]
+    return "\n".join(run), "\n".join(stop)
+
+
+# [2. usage and the line]
+
+def usage_lines(lay, sets, usage, now=None):
+    """-> (numbers for the row, [warning words], [problem words], [age words]). `usage` is the newest
+    rate_limit_event reading (C.newest_reading) or None when no bot has run Claude yet."""
+    line = C.WARN_AT_PERCENT  # fixed: no setting moves it
+    route = C.read_route(lay)
+    nums = {"weekly": None, "extra": None, "key": None, "usage_at": None, "five_hour": None, "extra_spent": None,
+            "extra_limit": None, "key_spent": None, "key_limit": None, "usage_from": None, "overage": None}
+    warns, problems, ages = [], [], []
+    if route["unreadable"]:
+        problems.append("the Claude route switch does not parse, so every bot run stops until it is fixed")
+        return nums, warns, problems, ages
+    if route["api_key"]:
+        # The API key route's per-run cost lines, this local month; the subscription's usage does not apply.
+        limit = sets["key_monthly_limit_usd"]
+        spent, runs, unknown = C.month_spend(route)
+        nums.update(key_spent=spent, key_limit=limit if limit > 0 else None, usage_from="cost file")
+        if limit > 0:
+            nums["key"] = round(100.0 * spent / limit, 1)
+            if nums["key"] >= line:
+                warns.append("key spend %s%% of the monthly limit (line %s%%)" % (nums["key"], line))
+        else:
+            problems.append("the key's monthly limit is not in the settings (key_monthly_limit_usd)")
+        if unknown:
+            problems.append("%d run(s) this month ended with no cost line, so the spend is at least this" % unknown)
+        return nums, warns, problems, ages
+    if not usage:
+        # No bot has run Claude yet: nothing is known, and nothing is guessed (Usage read at stays empty).
+        return nums, warns, problems, ages
+    at = C.parse_iso(str(usage.get("at")).replace("Z", "+00:00"))
+    nums["usage_at"] = at
+    nums["usage_from"] = "rate_limit_event"
+    wins = usage.get("windows") or {}
+
+    def pct(name):
+        u = (wins.get(name) or {}).get("utilization")
+        return round(100.0 * u, 1) if isinstance(u, (int, float)) and not isinstance(u, bool) else None
+
+    nums["weekly"] = pct("seven_day")
+    nums["five_hour"] = pct("five_hour")
+    nums["overage"] = usage.get("isUsingOverage") is True
+    age = ((now or C.now()) - at).total_seconds() if at else None
+    if age is not None and age > OLD_AFTER_SECONDS:
+        days = int(age // 86400)
+        ages.append("usage reading is %d day%s old (from %s, renewed by a bot's next Claude run)" % (
+            days, "" if days == 1 else "s", C.iso(at)))
+    if nums["weekly"] is not None and nums["weekly"] >= line:
+        warns.append("weekly use %s%% (line %s%%)" % (nums["weekly"], line))
+    if nums["overage"]:
+        warns.append(OVERAGE_WORDS)
+    return nums, warns, problems, ages
+
+
+def backup_last_run(m):
+    """The backup's last-run.json (in the local folder its config names), or None."""
+    cfg = C.read_json(os.path.join(m.get("home") or "", "backup-config.json"), {}) or {}
+    local = cfg.get("local")
+    last = C.read_json(os.path.join(local, "last-run.json"), None) if isinstance(local, str) and local else None
+    return last if isinstance(last, dict) else None
+
+
+def failed_run(last):
+    return isinstance(last, dict) and str(last.get("result") or "").strip().lower().startswith("failed")
+
+
+# A failed backup's Stopped words carry its last run's own reason, cut to about this many
+# characters, so the alarm says why (a run refused for an extra scope said only "failed (exit 1)").
+REASON_CHARS = 100
+# A word shaped like a secret (an App Secret, a token, a key: a long run of letters and digits with both in it) is
+# never copied out, though the backup's sentence never holds one. An App ID (cli_...) is not a secret and stays.
+SECRET_SHAPED = re.compile(r"(?<![A-Za-z0-9_-])(?!cli_)(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}")
+
+
+def backup_failure(m):
+    """-> the first sentence of the failed last run's reason, without its 'FAILED: ', cut to about
+    REASON_CHARS, or None when the last run did not fail (its status failed for another reason).
+    my-second-brain's backup writes the bare word "failed" in `result` and its sentence in `message`;
+    `result` is read only to tell a failed run."""
+    last = backup_last_run(m)
+    if not failed_run(last):
+        return None
+    said = " ".join(C.reason_of(last.get("message")).split())
+    said = re.split(r"(?<=[^.])\.\s", said, maxsplit=1)[0].rstrip(".")
+    said = SECRET_SHAPED.sub("[hidden]", said)
+    if len(said) > REASON_CHARS:
+        said = said[:REASON_CHARS].rsplit(" ", 1)[0].rstrip(",;:") + " \u2026"
+    return said or None
+
+
+def backup_scope_lines(lay):
+    """-> [Note words] for each backup whose last run says scopes_checked false."""
+    out = []
+    for m in lay.get("machines", []):
+        if m.get("kind") != "backup":
+            continue
+        last = backup_last_run(m)
+        # master's ruling: alarm once. A failed run (refused for an extra scope, or any other) already alarms as a
+        # failed backup, so the line is only for a run that went on with the check not done.
+        if not isinstance(last, dict) or failed_run(last):
+            continue
+        if last.get("scopes_checked") is False:
+            # the run's own sentence, kept to one Note part: Note is split on "; "
+            said = " ".join(str(last.get("scopes") or "no reason recorded").replace(";", ",").split())[:200]
+            out.append("%s (%s)" % (SCOPES_WORDS, said))
+    return out
+
+
+# [3. the row]
+
+def cell(kind, value, tz):
+    if value is None or value == "":
+        return None
+    if kind == "datetime":
+        # Epoch milliseconds: the instant itself. Wall-clock text with no zone is
+        # read by Lark in the Base's own zone, so a Base whose zone was never set held it hours off.
+        # tz stays a parameter: the words this script prints still use the Base's zone.
+        return int(round(value.timestamp() * 1000))
+    if kind == "number":
+        return float(value)
+    if kind == "select":
+        return [str(value)]  # Lark takes a select as a list of existing option names (live, 800030005 otherwise)
+    return str(value)
+
+
+def zone(name):
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name) if name else None
+    except Exception:
+        return None
+
+
+class Row:
+    def __init__(self, lay, state):
+        hb = lay["heartbeat"]
+        self.hb, self.state = hb, state
+        self.pipe = load_pipe(hb["pipe_py"])
+        home = os.path.join(lay["paths"]["bot_state"], "heartbeat-lark")
+        os.makedirs(home, mode=0o700, exist_ok=True)
+        cfg = {"home": home, "lark_cmd": hb["lark_cmd"], "retry_sleep": hb.get("retry_sleep", 2),
+               "security_bin": hb.get("security_bin") or os.path.join(HERE, "keyfile-security"),
+               "auth": {"app_id": hb["app_id"], "keychain_service": hb["keychain_service"],
+                        "keychain_account": hb["keychain_account"]}, "slug": lay["slug"], "name": lay["computer"],
+               # its own words: never "this Pipe's App Secret", and the heartbeat's own share
+               "key_of": "the heartbeat app's App Secret",
+               "share_words": "org.py share-to-app --kind Heartbeat for the heartbeat's app (Operations Base, edit)"}
+        if hb.get("token_url"):
+            cfg["token_url"] = hb["token_url"]
+        self.lark = self.pipe.Lark(cfg, self.pipe.Token(cfg), quarantine_label="heartbeat")
+
+    def shape(self):
+        """The table's columns, once per layout; stop with the list when one is missing."""
+        if self.state.get("shape_ok") == [self.hb["base"], self.hb["table"]]:
+            return
+        d = self.lark.run(["base", "+field-list", "--base-token", self.hb["base"], "--table-id", self.hb["table"]])
+        have = [f.get("name") for f in d.get("fields") or d.get("items") or []]
+        missing = [c for c in REQUIRED if c not in have]
+        if missing:
+            raise C.Stop(2, "FAILED: Machine Health has no column(s) %s." % ", ".join(repr(m) for m in missing),
+                         "the Chief's registry.py builds Machine Health; this heartbeat writes the "
+                         "columns %s." % ", ".join(REQUIRED))
+        b = self.lark.run(["base", "+base-get", "--base-token", self.hb["base"]])
+        self.state["tz"] = ((b.get("base") or {}).get("time_zone")) or None
+        self.state["shape_ok"] = [self.hb["base"], self.hb["table"]]
+
+    def find(self, computer):
+        _n, _t, rows, _z = self.pipe.table_rows(self.lark, self.hb["base"], self.hb["table"])
+        mine = [(rid, r) for rid, r in rows if self.pipe.text_of(r.get(COLUMNS["computer"][0])).strip() == computer]
+        return mine
+
+    def write(self, values, computer):
+        fields = {COLUMNS[k][0]: cell(COLUMNS[k][1], v, zone(self.state.get("tz"))) for k, v in values.items()}
+        rid = self.state.get("record_id")
+        beats = int(self.state.get("beats_since_check", VERIFY_EVERY))
+        if rid and beats < VERIFY_EVERY:
+            try:
+                self.lark.run(["base", "+record-batch-update", "--base-token", self.hb["base"], "--table-id",
+                               self.hb["table"], "--json", json.dumps({"update_records": {rid: fields}}, ensure_ascii=False)])
+                self.state["beats_since_check"] = beats + 1
+                return "updated"
+            except self.pipe.Stop:
+                self.state.pop("record_id", None)
+        mine = self.find(computer)
+        if len(mine) > 1:
+            raise C.Stop(6, "FAILED: Machine Health has %d rows for '%s'." % (len(mine), computer),
+                         "the Chief keeps one and deletes the others by hand; the heartbeat never deletes.")
+        if mine:
+            rid = mine[0][0]
+            self.lark.run(["base", "+record-batch-update", "--base-token", self.hb["base"], "--table-id",
+                           self.hb["table"], "--json", json.dumps({"update_records": {rid: fields}}, ensure_ascii=False)])
+            how = "updated"
+        else:
+            d = self.lark.run(["base", "+record-batch-create", "--base-token", self.hb["base"], "--table-id",
+                               self.hb["table"], "--json", json.dumps({"create_records": [fields]}, ensure_ascii=False)])
+            ids = d.get("record_id_list") or []
+            if len(ids) != 1:
+                raise C.Stop(3, "FAILED: Lark did not say which row it made for '%s'." % computer,
+                             "the next beat looks the row up again.")
+            rid, how = ids[0], "created"
+        back = dict(self.find(computer))
+        got = self.pipe.text_of((back.get(rid) or {}).get(COLUMNS["running"][0]))
+        if rid not in back or got != (fields[COLUMNS["running"][0]] or ""):
+            raise C.Stop(3, "FAILED: this computer's Machine Health row did not read back as written.",
+                         "the next beat writes it again; if it repeats, open Machine Health and look at the row.")
+        self.state.update(record_id=rid, beats_since_check=0)
+        return how
+
+
+# [the beat]
+
+def beat(lay, dry, judged_at=None):
+    """One beat -> (exit, line, Next, the instant of one extra beat or None)."""
+    sets, notes = C.settings(lay)
+    os.makedirs(lay["paths"]["bot_state"], mode=0o700, exist_ok=True)
+    state_path = os.path.join(lay["paths"]["bot_state"], "heartbeat-state.json")
+    state = C.read_json(state_path, {}) or {}
+    t = C.now()
+    states = machine_states(lay, first_chance(lay, state, t, judged_at))
+    extra = None if dry else extra_beat_at(lay, state, states, t)
+    usage = C.newest_reading(lay)
+    nums, warns, problems, ages = usage_lines(lay, sets, usage)
+    problems = problems + backup_scope_lines(lay)
+    bad = [s for s in states if s[1] not in UP + ("paused",)]
+    warning = "; ".join(warns)
+    if warning and state.get("warning") == warning and state.get("warning_since"):
+        since = C.parse_iso(state["warning_since"])
+    else:
+        since = t if warning else None
+    route = C.read_route(lay)
+    running, stopped = running_stopped(states)
+    state_word = "Needs a look" if (bad or problems) else "OK"
+    values = {"computer": lay["computer"], "last_beat": t, "running": running, "stopped": stopped,
+              "route": None if route["unreadable"] else ROUTE_WORDS[route["name"]],
+              "weekly": nums["weekly"], "five_hour": nums["five_hour"], "extra_spent": nums["extra_spent"],
+              "extra_limit": nums["extra_limit"], "key_spent": nums["key_spent"], "key_limit": nums["key_limit"],
+              "usage_from": nums["usage_from"], "usage_at": nums["usage_at"], "note": "; ".join(problems + warns + ages)}
+    local = {"at": C.iso(t), "state": state_word, "machines": [list(s[:3]) for s in states], "problems": problems,
+             "warning": warning, "warning_since": C.iso(since) if since else None, "settings_notes": notes,
+             "weekly_percent": nums["weekly"], "five_hour_percent": nums["five_hour"], "overage": nums["overage"],
+             "key_percent": nums["key"], "usage_from": nums["usage_from"],
+             "usage_at": C.iso(nums["usage_at"]) if nums["usage_at"] else None,
+             "route": "unreadable" if route["unreadable"] else route["name"]}
+    if dry:
+        print(json.dumps(local, ensure_ascii=False, indent=1))
+        return 0, "DRY RUN: nothing written.", None, None
+    code, line, nxt = 0, "BEAT: %s; %s." % (state_word, machines_text(states) + ((" · " + "; ".join(problems)) if problems else "")), None
+    try:
+        if not lay.get("heartbeat", {}).get("app_id"):
+            raise C.Stop(2, "FAILED: the heartbeat has no app yet (machine.json heartbeat.app_id).",
+                         "the admin account runs company_computer.py set-heartbeat and installs the kit again.")
+        row = Row(lay, state)
+        row.shape()
+        local["lark"] = row.write(values, lay["computer"])
+        local["lark_ok_at"] = C.iso(t)
+    except C.Stop as stop:
+        code, line, nxt = stop.code, stop.line, stop.nxt
+        local["lark_error"] = line
+    except Exception as exc:  # pipe.Stop and anything else: the local beat is still written
+        code = getattr(exc, "code", 3)
+        line, nxt = getattr(exc, "line", "FAILED: %s" % exc.__class__.__name__), getattr(exc, "nxt", None)
+        local["lark_error"] = line
+    state.update(warning=warning, warning_since=C.iso(since) if since else None)
+    C.write_json(state_path, state, mode=0o600)
+    C.write_json(os.path.join(lay["paths"]["bot_state"], "heartbeat.json"), local, mode=0o644)
+    if code == 0 and state_word != "OK":
+        code = 6
+    return code, line, nxt, extra
+
+
+def main(argv):
+    try:
+        lay = C.load_layout()
+        code, line, nxt, extra = beat(lay, "--dry-run" in argv)
+        if extra is not None:
+            # the one extra beat of this boot, when the first chance is over; the regular interval follows
+            print(line)
+            if nxt:
+                print("Next: %s" % nxt)
+            wait = max(0, int(-(-(extra - C.now()).total_seconds() // 1)))
+            print("A machine is still starting: one more beat at the end of its first chance, in %d seconds." % wait)
+            C.run([lay["bins"].get("sleep") or "/bin/sleep", str(wait)], timeout=wait + 60)
+            code, line, nxt, _x = beat(lay, False, judged_at=extra)
+    except C.Stop as stop:
+        code, line, nxt = stop.code, stop.line, stop.nxt
+    print(line)
+    if nxt:
+        print("Next: %s" % nxt)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

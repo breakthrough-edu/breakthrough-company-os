@@ -1,0 +1,73 @@
+#!/usr/bin/python3 -I
+"""keyfile-security: the company computer's stand-in for /usr/bin/security, for the bot user only.
+
+Why it exists. On the company computer FileVault is on and auto-login is off, so after a
+restart nobody is logged in on the screen: the bot user's login Keychain is never unlocked, and
+every bot runs as a LaunchDaemon under the bot user, not as a LaunchAgent. So a key lives in a key
+file owned by the bot user (the bot user owns the code, the start settings and the key files), in a folder only the bot user
+can open (0700), one file per Keychain item, at <keys>/<service>/<account>, mode 0600. Every
+program here (Pipe, Watcher, backup) already reads its key through a `security_bin`; on this
+computer that is this file.
+
+It answers the one call those programs make:
+    keyfile-security find-generic-password -s <service> -a <account> -w
+and prints the key on stdout, nothing else. Without `-w` (the Claude route switch's "is the key there" check) it
+prints only the item's service and account, never the key, and exits 0 when the item is there. Anything else, or an item that is not there, exits 44
+with the words macOS's own `security` uses, so every program's existing message ("the owner types
+the Secret ...") still applies. It never writes: a key is put in only by the fixed script
+`bcos-fixed install-key`, which never reads one back.
+
+It opens the key as whoever runs it. Run by the maintenance account, the open is refused
+by the file system, which the acceptance checks (the maintenance account must be refused a key file).
+"""
+import json
+import os
+import re
+import sys
+
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
+NOT_FOUND = "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain."
+
+
+def keys_dir():
+    here = os.path.dirname(os.path.realpath(__file__))
+    with open(os.path.join(os.path.dirname(here), "machine.json")) as fh:
+        return json.load(fh)["paths"]["keys"]
+
+
+def main(argv):
+    if len(argv) < 1 or argv[0] != "find-generic-password":
+        sys.stderr.write("keyfile-security answers only: find-generic-password -s <service> -a <account> [-w]\n")
+        return 44
+    try:
+        service = argv[argv.index("-s") + 1]
+        account = argv[argv.index("-a") + 1]
+    except (ValueError, IndexError):
+        sys.stderr.write(NOT_FOUND + "\n")
+        return 44
+    if not (NAME.match(service) and NAME.match(account)):
+        sys.stderr.write(NOT_FOUND + "\n")
+        return 44
+    try:
+        path = os.path.join(keys_dir(), service, account)
+        with open(path) as fh:
+            value = fh.read().strip()
+    except PermissionError:
+        sys.stderr.write("keyfile-security: this account may not read the key files.\n")
+        return 51
+    except OSError:
+        sys.stderr.write(NOT_FOUND + "\n")
+        return 44
+    if not value:
+        sys.stderr.write(NOT_FOUND + "\n")
+        return 44
+    if "-w" in argv:
+        sys.stdout.write(value + "\n")
+    else:
+        sys.stdout.write('keychain: "%s"\nclass: "genp"\nattributes:\n    "acct"<blob>="%s"\n    "svce"<blob>="%s"\n'
+                         % (keys_dir(), account, service))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

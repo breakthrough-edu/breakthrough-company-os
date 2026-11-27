@@ -1,0 +1,5 @@
+{
+  "five": ["base:app:read", "base:table:read", "base:field:read", "base:record:read", "base:record:create"],
+  "lark_own": ["auth:user.id:read", "offline_access"],
+  "why": "five: the only scopes a Confirmer's login is asked for. lark_own: Lark's own housekeeping scopes, which lark-cli and Lark add to every user login by themselves (auth:user.id:read, the person's identity; offline_access, the refresh token). Never asked for in --scope, only tolerated when granted. Anything else beyond the five is refused. Read by watcher.py and daemon/writer.mjs both."
+}

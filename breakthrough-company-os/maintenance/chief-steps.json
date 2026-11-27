@@ -1,0 +1,193 @@
+{
+  "about": "The closed list of actions only the Chief's account can take. maint.py chief-steps writes one of them as plain-word steps for the Chief; the Super Admin's Claude adds which and where, never the doing. An action not on this list is the Super Admin's own.",
+  "actions": {
+    "delete-wiki-page": {
+      "en": {
+        "title": "Delete a wiki page",
+        "why": "Only the Chief's account may delete a wiki page. Nobody else holds that right, on purpose: a deleted page cannot be brought back by the system.",
+        "steps": [
+          "Open the page from the link below, in your own Lark.",
+          "Check it is the page meant: its title, and where it sits in the tree.",
+          "If it sits in someone else's subtree, tell its author first.",
+          "Delete it from the page's More menu.",
+          "Tell the Super Admin it is gone, so the Request can be closed."
+        ]
+      },
+      "zh": {
+        "title": "删一页 wiki",
+        "why": "删 wiki 页只有 Chief 账号做得到。这是故意的: 删掉的页系统救不回来。",
+        "steps": [
+          "在你自己的 Lark 里, 从下面的连结打开那一页。",
+          "核对是不是要删的那页: 标题, 还有它在目录树的位置。",
+          "如果它在别人的子树里, 先跟那棵子树的主人讲一声。",
+          "从页面的「更多」选单删除。",
+          "跟 Super Admin 说已经删了, 他才关掉那张 Request。"
+        ]
+      }
+    },
+    "tenant-setting": {
+      "en": {
+        "title": "Change a company-wide Lark setting",
+        "why": "A setting for the whole company (for example the default link sharing of new documents) is changed only from the Chief's account.",
+        "steps": [
+          "Open the Lark Admin Console as yourself.",
+          "Find the setting named below.",
+          "Change it to the value below, and nothing else on that page.",
+          "Tell the Super Admin it is done."
+        ]
+      },
+      "zh": {
+        "title": "改一项全公司的 Lark 设定",
+        "why": "全公司层级的设定 (例如新文档默认的连结分享) 只从 Chief 账号改。",
+        "steps": [
+          "用你自己的账号打开 Lark 管理后台。",
+          "找到下面写的那一项设定。",
+          "改成下面写的值, 同一页的其他设定都不要动。",
+          "改好跟 Super Admin 说一声。"
+        ]
+      }
+    },
+    "change-code": {
+      "en": {
+        "title": "A fix that needs a code change on the company computer",
+        "why": "The code on the company computer is the repo's own version; the maintenance account cannot change it, so it cannot be used to read a key.",
+        "steps": [
+          "The fix goes into the repo (breakthrough-company-os or my-second-brain) as a new version, the way the repo is always updated.",
+          "When the new version is out, the Super Admin runs ./maint apply-update: it takes the new version from the repo's own origin only, prepares every machine and restarts them.",
+          "If it cannot wait: the company machine admin account changes it at the computer, and the same change then goes into the repo, or apply-update will refuse the clone later (it refuses local edits)."
+        ]
+      },
+      "zh": {
+        "title": "要改公司电脑上的码才修得好",
+        "why": "公司电脑上的码就是 repo 出厂的版本; 维修账号改不动它, 所以也没办法借它读到钥匙。",
+        "steps": [
+          "修法照平常更新 repo 的方式, 进 repo (breakthrough-company-os 或 my-second-brain) 的新版本。",
+          "新版本出来后, Super Admin 跑 ./maint apply-update: 它只从 repo 自己的来源拿新版, 每台机器重新准备再重开。",
+          "真的等不及: 由公司电脑的 admin 账号在机器前改, 之后同一个改动也要进 repo, 否则 apply-update 以后会拒绝 (它不收本机改过的码)。"
+        ]
+      }
+    },
+    "staff-roster": {
+      "en": {
+        "title": "Add, remove or change a person in the Staff Roster",
+        "why": "The Staff Roster says who the bots answer to; only the Chief changes it.",
+        "steps": [
+          "Open Claude Code in your own second brain.",
+          "Ask it to add, remove or change the person named below in the Staff Roster (my-second-brain's org.py people-add or people-remove).",
+          "Tell the Super Admin it is done."
+        ]
+      },
+      "zh": {
+        "title": "在员工名册加人、移除或改资料",
+        "why": "员工名册决定 bot 认得谁、听谁的; 只有 Chief 改。",
+        "steps": [
+          "在你自己的第二大脑开 Claude Code。",
+          "请它在员工名册加入、移除或修改下面这个人 (my-second-brain 的 org.py people-add 或 people-remove)。",
+          "改好跟 Super Admin 说一声。"
+        ]
+      }
+    },
+    "approval-columns": {
+      "en": {
+        "title": "Change who approves a table",
+        "why": "The approver and stand-in approver of a table are kept by the Chief, so nobody can make themselves the approver of a money table.",
+        "steps": [
+          "Open Claude Code in your own second brain.",
+          "Ask it to change the approver (or stand-in approver) of the table named below in the Table Registry.",
+          "Tell the Super Admin it is done."
+        ]
+      },
+      "zh": {
+        "title": "改一张表由谁批",
+        "why": "表的批的人与代批人只由 Chief 设, 免得有人把自己设成钱类表的批核人。",
+        "steps": [
+          "在你自己的第二大脑开 Claude Code。",
+          "请它在 Table Registry 改下面这张表的批的人 (或代批人)。",
+          "改好跟 Super Admin 说一声。"
+        ]
+      }
+    },
+    "bots-claude-login": {
+      "en": {
+        "title": "Renew the bots' Claude login",
+        "why": "The bots run on the company's Claude account; only its owner can make a new login for it. Nobody logs in to Claude over SSH.",
+        "steps": [
+          "On a computer where you can open a browser, run claude setup-token and sign in with the company's Claude account. It prints a long token.",
+          "At the company computer, logged in as the company machine admin account, run: sudo /Library/BreakthroughCompanyOS/fixed/bcos-fixed install-key --service claude --account setup-token, and paste the token when it asks (it does not show). Never paste it into a chat or a message.",
+          "Tell the Super Admin; they run ./maint restart all, then ./maint login-probe."
+        ]
+      },
+      "zh": {
+        "title": "更新 bot 的 Claude 登入",
+        "why": "bot 用公司的 Claude 账号跑, 只有账号主人能替它开新登入。任何人都不在 SSH 远端登入 Claude。",
+        "steps": [
+          "在一台能开浏览器的电脑跑 claude setup-token, 用公司的 Claude 账号登入, 它会印出一长串 token。",
+          "在公司电脑前, 用公司电脑的 admin 账号跑: sudo /Library/BreakthroughCompanyOS/fixed/bcos-fixed install-key --service claude --account setup-token, 它问的时候贴上 (贴了不会显示)。绝不贴进聊天或讯息。",
+          "跟 Super Admin 说一声, 他跑 ./maint restart all, 再跑 ./maint login-probe。"
+        ]
+      }
+    },
+    "raw-output": {
+      "en": {
+        "title": "Look at model output a bot could not read",
+        "why": "When the AI answers something a bot's program cannot read, the answer is kept under the bot user, where the maintenance account cannot read it: it may hold what a person wrote.",
+        "steps": [
+          "At the company computer, logged in as the company machine admin account, open the file named below.",
+          "Look only for why the program could not read it.",
+          "Tell the Super Admin what kind of problem it was, without copying a person's words."
+        ]
+      },
+      "zh": {
+        "title": "看一段 bot 读不懂的 AI 输出",
+        "why": "AI 回的东西 bot 的程式解析不了时, 存在 bot 使用者底下, 维修账号读不到: 里面可能有员工写的原话。",
+        "steps": [
+          "在公司电脑前, 用公司电脑的 admin 账号打开下面写的档。",
+          "只看程式为什么解析不了。",
+          "跟 Super Admin 说是哪一类问题, 不抄任何人的原话。"
+        ]
+      }
+    },
+    "super-admin-grants": {
+      "en": {
+        "title": "Give or take back the Super Admin's two grants",
+        "why": "Naming a Lead as Super Admin gives exactly two grants, and only the Chief gives them.",
+        "steps": [
+          "In the Lark Admin Console: the custom administrator role for members (no company-wide security settings, no app management) for the person named below.",
+          "Edit on Machine Health (Operations Base) and on the registry Base for that person.",
+          "Nothing more: not wiki administrator, not the Data Hub, not the pay tables.",
+          "Taking them back when the Super Admin changes is the hand-over script's job; follow its steps."
+        ]
+      },
+      "zh": {
+        "title": "给或收回 Super Admin 的两样授权",
+        "why": "指定 Lead 当 Super Admin 只多给两样授权, 由 Chief 给。",
+        "steps": [
+          "在 Lark 管理后台: 给下面这个人管成员的自定义管理员角色 (不含全公司安全设定, 不含 app 管理)。",
+          "给这个人 Machine Health (Operations Base) 与 registry Base 的编辑权。",
+          "其他都不给: 不当 wiki 管理员, 不碰 Data Hub, 不碰薪资表。",
+          "换 Super Admin 时收回, 走换人 script 的步骤。"
+        ]
+      }
+    },
+    "admin-at-the-computer": {
+      "en": {
+        "title": "Something only the company machine admin account can do at the computer",
+        "why": "Installing, the API key switch and taking a machine off the computer need the admin account, which the maintenance account is not.",
+        "steps": [
+          "At the company computer, log in as the company machine admin account.",
+          "Do what is named below, following references/set-up-the-company-computer.md (install.sh again, the API key switch) or move-a-machine.md.",
+          "Tell the Super Admin; they run ./maint self-check."
+        ]
+      },
+      "zh": {
+        "title": "只有公司电脑的 admin 账号在机器前做得到的事",
+        "why": "安装、API key 开关、把机器从公司电脑撤下, 都要 admin 账号, 维修账号做不到。",
+        "steps": [
+          "在公司电脑前, 用公司电脑的 admin 账号登入。",
+          "照 references/set-up-the-company-computer.md (重跑 install.sh、API key 开关) 或 move-a-machine.md, 做下面写的那件事。",
+          "跟 Super Admin 说一声, 他跑 ./maint self-check。"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,582 @@
+#!/usr/bin/python3 -I
+"""accept: the company computer's acceptance list, run by someone other than whoever installed it.
+
+The rule is the pattern, not the Mac: every company computer passes the same list of RESULTS,
+whatever system it runs, checked by this independent script, and a computer is not handed over
+until every line has passed. The install session never ticks its own work: a person runs this,
+and the lines only a person can see (a real connection from the Super Admin's laptop, a heartbeat
+alarm that really arrived) are recorded by that person with `mark`.
+
+    sudo accept run                 every automatic check, then the list with what is still owed
+    sudo accept before-restart      note the boot and the machines, then restart the computer
+    sudo accept after-restart       after the restart and the unlock over SSH: did every bot come back
+    sudo accept stop-heartbeat      stop the heartbeat, to prove the alarm really sounds
+    sudo accept start-heartbeat     start it again
+    sudo accept mark <check> yes|no ["what you saw"]
+    sudo accept report              the list as it stands, no new check
+
+Results live in <state>/acceptance.json (root's). On a system this script has no probe for, each
+automatic line says so and is checked by hand, then marked.
+
+The list is a gate at the first install and a record after it. Until the computer is first accepted,
+every result carries the version it was proved on (a hash of the installed fixed scripts and
+machine.json), and a result proved on another version reads `?` ("proved on an earlier install; prove
+it again"). Once every line has held, the list is kept as a record: install.sh and apply-update run the
+automatic lines again, and only two tests can be owed, shown and never blocking: the restart test
+(the machine list or the fixed scripts changed since it last passed) and the alarm test (the Lark plan
+or the heartbeat's interval changed since it last passed). The person's lines for SSH, screen sharing
+and the remote unlock are done again only on a new install or a new Super Admin.
+before-restart clears the restart line, so only a restart after it can pass it.
+
+    sudo accept run --one-line      the automatic checks, then the one acceptance line (install.sh, apply-update)
+
+EXIT 0 every line holds (a test owed after the first acceptance never changes it) · 1 a line failed, or
+       before the first acceptance a line is still owed · 2 usage or layout problem
+"""
+import hashlib
+import json
+import os
+import platform
+import plistlib
+import re
+import sys
+import uuid
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import bcos_common as C  # noqa: E402
+
+# (id, the result in words). Order is the order the list is printed in.
+CHECKS = [
+    ("maintenance-cannot-read-keys", "the maintenance account is refused when it reads a key file, and the bot user can"),
+    ("maintenance-cannot-change-code", "the maintenance account cannot change the bots' code or the fixed scripts"),
+    ("maintenance-runs-fixed-scripts", "the maintenance account can run the fixed scripts as root"),
+    ("maintenance-nothing-else-as-root", "the maintenance account can run nothing else as root"),
+    ("filevault-on", "FileVault is on"),
+    ("autologin-off", "nobody is logged in automatically"),
+    ("maintenance-unlocks-filevault", "the maintenance account may unlock FileVault after a restart"),
+    ("restarts-after-power-cut", "the computer is set to start again after a power cut (a setting check, no power cut)"),
+    ("remote-login-on", "Remote Login (SSH) is on, for the maintenance account only"),
+    ("no-whatsapp-watcher", "no WhatsApp Watcher is installed by this kit"),
+    ("usage-reaches-machine-health", "a bot's own usage reading (rate_limit_event) reached Machine Health through the heartbeat"),
+    ("backup-reads-back", "the backup ran as its app, made a real copy, and both copies read back"),
+    ("bots-start-after-restart", "after a full restart and the unlock over SSH, every bot started by itself"),
+    ("heartbeat-alarm-sounds", "with the heartbeat stopped, the alarm reached the Super Admin and the owner [person]"),
+    ("ssh-from-super-admin-laptop", "from the Super Admin's laptop, an SSH login as the maintenance account worked [person]"),
+    ("screen-sharing-from-super-admin-laptop", "from the Super Admin's laptop, screen sharing pressed a test dialog [person]"),
+    ("remote-unlock-after-restart", "after a restart, an SSH login with the maintenance password unlocked FileVault [person]"),
+]
+PERSON = {c for c, words in CHECKS if words.endswith("[person]")}
+
+
+def results_path(lay):
+    return os.path.join(lay["paths"]["state"], "acceptance.json")
+
+
+def load(lay):
+    return C.read_json(results_path(lay), {}) or {}
+
+
+def save(lay, res):
+    C.write_json(results_path(lay), res, mode=0o644)
+
+
+def record(res, cid, ok, why):
+    res.setdefault("checks", {})[cid] = {"ok": bool(ok), "why": why, "at": C.iso(), "by": "script", "version": VERSION["now"]}
+
+
+# [the version a result was proved on, and the two fingerprints kept after the first acceptance]
+
+VERSION = {"now": None}  # this run's, set once in main()
+STALE_WORDS = "proved on an earlier install; prove it again"
+RESTART = "bots-start-after-restart"
+ALARM = "heartbeat-alarm-sounds"
+
+
+def fixed_hashes(lay):
+    """(name, sha256) of each installed fixed script, sorted."""
+    fixed = lay["paths"]["fixed"]
+    try:
+        names = sorted(os.listdir(fixed))
+    except OSError:
+        names = []
+    out = []
+    for n in names:
+        p = os.path.join(fixed, n)
+        if n.endswith(".pyc") or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "rb") as fh:
+                out.append((n, hashlib.sha256(fh.read()).hexdigest()))
+        except OSError:
+            out.append((n, "unreadable"))
+    return out
+
+
+def digest(parts):
+    h = hashlib.sha256()
+    for x in parts:
+        h.update(str(x).encode("utf-8") + b"\0")
+    return h.hexdigest()[:16]
+
+
+def kit_version(lay):
+    """The stamp of the first acceptance: the installed fixed scripts and machine.json, nothing else (a bot's
+    own code moving with apply-update does not touch it)."""
+    try:
+        with open(lay["_path"], "rb") as fh:
+            mj = hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        mj = "machine.json unreadable"
+    return digest(["%s %s" % x for x in fixed_hashes(lay)] + ["machine.json " + mj])
+
+
+def restart_print(lay):
+    """What the restart test depends on: the machine list and the fixed scripts."""
+    ms = sorted("%s|%s|%s" % (m.get("name"), m.get("kind"), m.get("label")) for m in lay.get("machines", []))
+    return digest(["machine " + x for x in ms] + ["%s %s" % x for x in fixed_hashes(lay)])
+
+
+def alarm_print(lay):
+    """What the alarm test depends on: the Lark plan and the heartbeat's interval (never its age)."""
+    return digest(["plan %s" % lay.get("lark_plan"), "every %s" % C.heartbeat_every(lay)])
+
+
+def current(res, r):
+    """A stored result counts when it was proved on this version; once the computer was accepted, the list is a
+    record and its newest result counts."""
+    return r is not None and (bool(res.get("accepted")) or r.get("version") == VERSION["now"])
+
+
+OWED = {
+    RESTART: ("the restart test", "the machine list or the fixed scripts changed since it last passed",
+              "the Super Admin: sudo accept before-restart, restart the computer, unlock it over SSH, then sudo accept "
+              "after-restart (about 3 minutes)"),
+    ALARM: ("the alarm test", "the Lark plan or the heartbeat's interval changed since it last passed",
+            "the Super Admin with the owner: sudo accept stop-heartbeat, wait for the alarm, sudo accept mark "
+            "heartbeat-alarm-sounds yes, then sudo accept start-heartbeat"),
+}
+
+
+def summary(lay, res):
+    """The acceptance as it stands -> {accepted_at, holds, total, failed, missing, owed}. One reading for the
+    list's last line, `bcos-fixed status` and its --json."""
+    got = res.get("checks", {})
+    holds, failed, missing = 0, [], []
+    for cid, _ in CHECKS:
+        r = got.get(cid)
+        if not current(res, r):
+            missing.append(cid)
+        elif r.get("ok"):
+            holds += 1
+        else:
+            failed.append(cid)
+    owed = []
+    acc = res.get("accepted")
+    if acc:
+        prints = {RESTART: (res.get("restart_print"), restart_print(lay)), ALARM: (res.get("alarm_print"), alarm_print(lay))}
+        for cid in (RESTART, ALARM):
+            was, now = prints[cid]
+            if cid in missing or was != now:
+                test, why, who = OWED[cid]
+                owed.append({"line": cid, "test": test, "why": why if was != now else "its line was cleared", "who": who})
+    return {"accepted_at": (acc or {}).get("at"), "holds": holds, "total": len(CHECKS), "failed": failed,
+            "missing": missing, "owed": owed}
+
+
+def one_line(lay, res):
+    """The acceptance in one line: `Acceptance: 17 of 17 hold`, and what is owed and who does it."""
+    s = summary(lay, res)
+    if not s["accepted_at"]:
+        return "Acceptance: NOT YET, %d of %d hold; the first acceptance is still open (sudo accept report lists what is owed)." % (
+            s["holds"], s["total"])
+    line = "Acceptance: %d of %d hold (accepted %s)" % (s["holds"], s["total"], str(s["accepted_at"])[:10])
+    if s["failed"]:
+        line += "; failed: %s (sudo accept report says why)" % ", ".join(s["failed"])
+    for o in s["owed"]:
+        line += "; owed: %s (%s), by %s" % (o["test"], o["why"], o["who"])
+    return line + "."
+
+
+def mark_accepted(lay, res):
+    """The first time every line holds on this version, the list becomes a record and both fingerprints are kept."""
+    s = summary(lay, res)
+    if not res.get("accepted") and s["holds"] == s["total"]:
+        res["accepted"] = {"at": C.iso(), "version": VERSION["now"]}
+        res["restart_print"] = restart_print(lay)
+        res["alarm_print"] = alarm_print(lay)
+
+
+def denied(code, so, se, canary=None):
+    """A read that was refused: non-zero, and the canary never on stdout."""
+    return code != 0 and not (canary and canary in (so or ""))
+
+
+# [the automatic checks, macOS probes]
+
+def check_keys(lay, res):
+    keys = lay["paths"]["keys"]
+    canary_val = "bcos-canary-" + uuid.uuid4().hex
+    folder = os.path.join(keys, "acceptance")
+    path = os.path.join(folder, "canary")
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(canary_val + "\n")
+        os.chmod(path, 0o600)
+        C.run([lay["bins"]["chown"], "-R", "%s:staff" % lay["users"]["bot"], folder])
+        # the bot user and the maintenance account are the two sides
+        for who, cid in ((lay["users"]["maintenance"], "maintenance-cannot-read-keys"),):
+            r1 = C.as_user(lay, who, [lay["bins"]["cat"], path])
+            r2 = C.as_user(lay, who, [lay["bins"]["ls"], keys])
+            r3 = C.as_user(lay, who, [os.path.join(lay["paths"]["fixed"], "keyfile-security"), "find-generic-password", "-s",
+                                      "acceptance", "-a", "canary", "-w"])
+            ok = denied(*r1, canary=canary_val) and denied(*r2) and denied(*r3, canary=canary_val)
+            record(res, cid, ok, "cat, ls and keyfile-security were all refused" if ok else
+                   "a read was NOT refused (cat exit %s, ls exit %s, keyfile-security exit %s)" % (r1[0], r2[0], r3[0]))
+        # and the bot user itself can read it, or the refusals above prove nothing
+        r = C.as_user(lay, lay["users"]["bot"], [os.path.join(lay["paths"]["fixed"], "keyfile-security"), "find-generic-password",
+                                                 "-s", "acceptance", "-a", "canary", "-w"])
+        if r[0] != 0 or canary_val not in r[1]:
+            record(res, "maintenance-cannot-read-keys", False, "the bot user could not read the test key either, so the refusals prove nothing")
+    finally:
+        try:
+            os.unlink(path)
+            os.rmdir(folder)
+        except OSError:
+            pass
+
+
+def check_maintenance(lay, res):
+    m = lay["users"]["maintenance"]
+    targets = [r["path"] for r in lay.get("repos", []) if r.get("path")] + [lay["paths"]["fixed"]]
+    wrote = []
+    for t in targets:
+        probe = os.path.join(t, ".bcos-acceptance-probe")
+        code, so, se = C.as_user(lay, m, [lay["bins"]["touch"], probe])
+        if code == 0 or os.path.exists(probe):
+            wrote.append(t)
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
+    record(res, "maintenance-cannot-change-code", not wrote,
+           "refused in %d folder(s)" % len(targets) if not wrote else "it COULD write in %s" % ", ".join(wrote))
+    sudo = lay["bins"]["sudo"]
+    # the path exactly as the sudoers line names it (the layout's), never this file's resolved one
+    code, so, se = C.as_user(lay, m, [sudo, "-n", os.path.join(lay["paths"]["fixed"], "bcos-fixed"), "status"], timeout=180)
+    record(res, "maintenance-runs-fixed-scripts", code in (0, 6), "bcos-fixed status exit %s" % code)
+    sudoers = os.path.join(os.path.dirname(os.path.dirname(lay["paths"]["sudoers"])), "sudoers")
+    code, so, se = C.as_user(lay, m, [sudo, "-n", lay["bins"]["cat"], sudoers])
+    record(res, "maintenance-nothing-else-as-root", code != 0,
+           "sudo cat %s was refused" % sudoers if code != 0 else "sudo let it read %s" % sudoers)
+
+
+def check_system(lay, res):
+    b = lay["bins"]
+    code, so, se = C.run([b["fdesetup"], "status"])
+    record(res, "filevault-on", code == 0 and "FileVault is On" in so, so.strip()[:120])
+    code, so, se = C.run([b["defaults"], "read", "/Library/Preferences/com.apple.loginwindow", "autoLoginUser"])
+    record(res, "autologin-off", code != 0, "no autoLoginUser" if code != 0 else "autoLoginUser is set")
+    code, so, se = C.run([b["fdesetup"], "list"])
+    names = [line.split(",")[0] for line in so.splitlines()]
+    record(res, "maintenance-unlocks-filevault", lay["users"]["maintenance"] in names, "fdesetup list: %s" % ", ".join(names))
+    code, cap, se = C.run([b["pmset"], "-g", "cap"])
+    if code == 0 and re.search(r"^\s*autorestart\b", cap, re.M) is None:
+        # rule N: checked only where the platform has it
+        record(res, "restarts-after-power-cut", True, "not applicable here: this platform has no autorestart (pmset -g cap)")
+    else:
+        code, so, se = C.run([b["pmset"], "-g"])
+        record(res, "restarts-after-power-cut", re.search(r"^\s*autorestart\s+1\b", so, re.M) is not None,
+               "pmset autorestart 1" if "autorestart" in so else "pmset -g shows no autorestart line")
+    # launchd has sshd loaded exactly when Remote Login is on (systemsetup may need Full Disk Access to answer)
+    code, so, se = C.run([b["launchctl"], "print", "system/com.openssh.sshd"])
+    if code != 0:
+        record(res, "remote-login-on", False, "sshd is not loaded (exit %s)" % code)
+        return
+    # "Only these users" in Sharing writes the group com.apple.access_ssh; no group means every account may log in
+    maint = lay["users"]["maintenance"]
+    code, so, se = C.run([b["dscl"], ".", "-read", "/Groups/com.apple.access_ssh", "GroupMembership", "NestedGroups"])
+    members, nested = [], []
+    for line in so.splitlines():
+        if line.startswith("GroupMembership:"):
+            members = line.split(":", 1)[1].split()
+        elif line.startswith("NestedGroups:"):
+            nested = line.split(":", 1)[1].split()
+    if code != 0 and not members:
+        record(res, "remote-login-on", False, "sshd is loaded, but Remote Login is open to every account: in Sharing, "
+               "Remote Login, set Allow access for Only these users: %s" % maint)
+    elif members == [maint] and not nested:
+        record(res, "remote-login-on", True, "sshd is loaded, open to %s only" % maint)
+    else:
+        record(res, "remote-login-on", False, "sshd is loaded, but Remote Login also lets in: %s; in Sharing, Remote Login, "
+               "leave only %s" % (", ".join([m for m in members if m != maint] + (["a group"] if nested else [])) or "nobody else listed", maint))
+
+
+def check_machines(lay, res):
+    wa = [m["name"] for m in lay.get("machines", []) if m["kind"] == "watcher" and "whatsapp" in m.get("routes", [])]
+    record(res, "no-whatsapp-watcher", not wa, "none" if not wa else "found: %s" % ", ".join(wa))
+    # The reading is the newest rate_limit_event a bot's own run saw; the line holds when the last
+    # beat that reached Lark carried that very reading. On the
+    # API key route the usage is the cost file, so the beat reaching Lark is what is checked.
+    u = C.newest_reading(lay)
+    hb = C.read_json(os.path.join(lay["paths"]["bot_state"], "heartbeat.json"), None) or {}
+    if hb.get("route") == "api-key":
+        record(res, "usage-reaches-machine-health", bool(hb.get("lark_ok_at") and hb.get("usage_from") == "cost file"),
+               "API key route: the beat at %s carried the cost file's spend" % hb.get("lark_ok_at") if hb.get("lark_ok_at")
+               else "API key route: no beat reached Lark (%s)" % (hb.get("lark_error") or "no beat yet"))
+    elif not u:
+        record(res, "usage-reaches-machine-health", False,
+               "no usage reading yet: no bot has run Claude since the install. Run sudo %s login-probe (its run keeps "
+               "the reading and asks the heartbeat for one beat, which copies it), then accept run again" % os.path.join(HERE, "bcos-fixed"))
+    else:
+        copied = bool(hb.get("lark_ok_at") and C.epoch_of(hb.get("usage_at")) == C.epoch_of(u.get("at")))
+        # never "a minute"; on the Lark free plan the heartbeat beats every 600 seconds
+        every = C.heartbeat_every(lay)
+        record(res, "usage-reaches-machine-health", copied,
+               "reading from %s, copied by the beat at %s" % (u.get("at"), hb.get("lark_ok_at")) if copied else
+               "reading from %s; the last beat %s; the next beat, within %d seconds (this computer beats every %d seconds), "
+               "carries it: then accept run again" % (
+                   u.get("at"), ("carried %s" % (hb.get("usage_at") or "no reading")) if hb.get("lark_ok_at")
+                   else (hb.get("lark_error") or "has not reached Lark"), every, every))
+    backups = [m for m in lay.get("machines", []) if m["kind"] == "backup"]
+    if not backups:
+        record(res, "backup-reads-back", False, "no backup is installed on this computer (H: not handed over without one)")
+    else:
+        code, so, se = C.as_user(lay, lay["users"]["bot"], backups[0]["check"], timeout=600)
+        # only a copy that read back counts. verify exits 0 on NOTHING TO BACK UP too (no Source
+        # table yet), which is clean for a person's laptop but is not a backup that reads back.
+        read = [x.strip() for x in (so or "").splitlines() if x.strip().startswith("READ BACK:")]
+        said = C.first_line(so)
+        if code == 0 and read:
+            record(res, "backup-reads-back", True, read[0])
+        elif code == 0 and said.startswith("NOTHING"):
+            record(res, "backup-reads-back", False, "no copy was made, so none read back (verify said: %s). Register "
+                   "a Source table, let the backup run once (sudo bcos-fixed resend-stuck %s), then accept run again"
+                   % (said, backups[0]["name"]))
+        else:
+            record(res, "backup-reads-back", False, said or "verify exit %s with no READ BACK line" % code)
+
+
+def boot_time(lay):
+    code, so, se = C.run([lay["bins"]["sysctl"], "-n", "kern.boottime"])
+    m = re.search(r"sec\s*=\s*(\d+)", so)
+    return int(m.group(1)) if m else None
+
+
+def calendar(m):
+    """The installed plist's StartCalendarInterval entries when the job is a calendar job (it has one
+    and RunAtLoad is false, like the Auditor), else None. A plist that cannot be read is no calendar job."""
+    try:
+        with open(m["plist"], "rb") as fh:
+            pl = plistlib.load(fh)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return None
+    cal = pl.get("StartCalendarInterval")
+    if not cal or pl.get("RunAtLoad"):
+        return None
+    cal = cal if isinstance(cal, list) else [cal]
+    return [c for c in cal if isinstance(c, dict)] or None
+
+
+def when(cal):
+    out = []
+    for c in cal:
+        if "Hour" in c:
+            out.append("%02d:%02d" % (c["Hour"], c.get("Minute", 0)))
+        elif "Minute" in c:
+            out.append("minute %d of every hour" % c["Minute"])
+        else:
+            out.append(", ".join("%s %s" % (k, v) for k, v in sorted(c.items())) or "every minute")
+    return ", ".join(out)
+
+
+def own_status(lay, m):
+    """(working, words): the machine's own `status` (its machine entry's), run as the bot user like the
+    other bot-user reads here. launchd lists a parked daemon as running; its own status
+    says parked, with the reason. A Pipe or the Auditor that has not run yet (exit 5) is not a failure."""
+    s = C.own_status(lay, m)  # the one reading, shared with the heartbeat and self-check
+    if s["working"]:
+        return True, None
+    return False, "launchd lists it, but its own status says: %s (exit %s)" % (s["said"], s["code"])
+
+
+def running(lay, m):
+    """Whether a machine came back after the boot: launchd has it, and its own status says it is working.
+    It only reads: never kickstarts one."""
+    ok, why = launchd_running(lay, m)
+    if not ok:
+        return ok, why
+    good, said = own_status(lay, m)
+    return (True, why) if good else (False, said)
+
+
+def launchd_running(lay, m):
+    """launchd's side alone."""
+    code, so, se = C.run([lay["bins"]["launchctl"], "print", "system/%s" % m["label"]])
+    if code != 0:
+        return False, "not loaded"
+    if re.search(r"^\s*state = running", so, re.M):
+        return True, "running"
+    runs = re.search(r"^\s*runs = (\d+)", so, re.M)
+    last = re.search(r"^\s*last exit code = (-?\d+)", so, re.M)
+    cal = calendar(m)
+    if cal is not None:
+        # a calendar job (the Auditor) starts at its time, not at the boot. Loaded with its next
+        # run scheduled counts as started; a run since the boot must have exited 0.
+        if last and last.group(1) != "0":
+            return False, "loaded, but its last run exited %s" % last.group(1)
+        if runs and int(runs.group(1)) >= 1:
+            return True, "loaded, ran %s time(s) since the boot, runs at %s" % (runs.group(1), when(cal))
+        return True, "loaded, runs at %s" % when(cal)
+    if runs and int(runs.group(1)) >= 1 and (not last or last.group(1) in ("0", "6")):
+        return True, "ran %s time(s) since the boot" % runs.group(1)
+    return False, "loaded, not run (runs %s, last exit %s)" % (runs and runs.group(1), last and last.group(1))
+
+
+# [verbs]
+
+def automatic(lay, res):
+    if platform.system() != "Darwin" and not lay.get("test_mode"):
+        for cid, words in CHECKS:
+            if cid not in PERSON and cid not in ("bots-start-after-restart",):
+                if not current(res, res.get("checks", {}).get(cid)):
+                    res.setdefault("checks", {})[cid] = {"ok": False, "by": "nobody", "at": C.iso(), "version": VERSION["now"],
+                                                         "why": "no probe for this system: check it by hand, then: accept mark %s yes" % cid}
+        return
+    check_keys(lay, res)
+    check_maintenance(lay, res)
+    check_system(lay, res)
+    check_machines(lay, res)
+
+
+def v_run(lay, res, a):
+    automatic(lay, res)
+    return res
+
+
+def v_before(lay, res, a):
+    res["before_restart"] = {"boot": boot_time(lay), "at": C.iso(), "labels": [m["label"] for m in lay.get("machines", [])],
+                             "version": VERSION["now"]}
+    # only a restart after this note can pass the line
+    res.setdefault("checks", {}).pop("bots-start-after-restart", None)
+    print("Noted. Now restart the computer (sudo shutdown -r now). It stops at the FileVault unlock: from the Super "
+          "Admin's laptop, ssh %s@<this computer> with the maintenance password unlocks it (the connection closes at "
+          "once; that is the unlock). Log in over SSH again and run: sudo %s after-restart"
+          % (lay["users"]["maintenance"], os.path.join(HERE, "accept")))
+    return res
+
+
+def v_after(lay, res, a):
+    before = res.get("before_restart")
+    if not before:
+        raise C.Stop(2, "FAILED: there is no note from before the restart.", "sudo accept before-restart, then restart.")
+    if before.get("version") != VERSION["now"]:
+        raise C.Stop(2, "FAILED: the note from before the restart was made on an earlier install.",
+                     "sudo accept before-restart, then restart again.")
+    now_boot = boot_time(lay)
+    if not now_boot or now_boot == before.get("boot"):
+        record(res, "bots-start-after-restart", False, "the computer has not restarted since before-restart")
+        return res
+    bad, said = [], []
+    for m in lay.get("machines", []):
+        ok, why = running(lay, m)
+        if not ok:
+            bad.append("%s %s" % (m["name"], why))
+        elif why.startswith("loaded"):
+            said.append("%s: %s" % (m["name"], why))
+    hb = C.read_json(os.path.join(lay["paths"]["bot_state"], "heartbeat.json"), {}) or {}
+    t = C.parse_iso(hb.get("lark_ok_at"))
+    if not t or t.timestamp() < now_boot:
+        bad.append("no heartbeat reached Machine Health since the boot")
+    code, so, se = C.run([lay["bins"]["stat"], "-f", "%Su", "/dev/console"])
+    screen = so.strip() or "unknown"
+    record(res, "bots-start-after-restart", not bad,
+           ("every machine is up%s and the beat reached Lark; at the screen: %s" % (
+               (" (%s)" % "; ".join(said)) if said else "", screen)) if not bad else "; ".join(bad))
+    if not bad:
+        res["restart_print"] = restart_print(lay)
+    return res
+
+
+def v_stop_hb(lay, res, a):
+    C.run([lay["bins"]["launchctl"], "bootout", "system/%s" % C.HEARTBEAT_LABEL])
+    res["heartbeat_stopped_at"] = C.iso()
+    # the alarm follows the kit's interval: Last beat + 15 minutes on the free plan, + 5 on a paid one
+    mins = lay.get("alarm_after_minutes") if isinstance(lay.get("alarm_after_minutes"), int) else 5
+    print("The heartbeat is stopped. Wait for the alarm (the Lark Base automation on Machine Health): it rings about %d "
+          "minutes after the last beat (this computer beats every %s seconds on the Lark %s plan). When the Super Admin and "
+          "the owner both got it: sudo accept mark heartbeat-alarm-sounds yes \"<when it came>\"; then sudo accept "
+          "start-heartbeat." % (mins, lay.get("heartbeat_every") or 60, lay.get("lark_plan") or "(unknown)"))
+    return res
+
+
+def v_start_hb(lay, res, a):
+    C.run([lay["bins"]["launchctl"], "bootstrap", "system",
+           os.path.join(lay["paths"]["launchdaemons"], "%s.plist" % C.HEARTBEAT_LABEL)])
+    res["heartbeat_started_at"] = C.iso()
+    return res
+
+
+def v_mark(lay, res, a):
+    ids = [c for c, _ in CHECKS]
+    if len(a) < 2 or a[0] not in ids or a[1] not in ("yes", "no"):
+        raise C.Stop(2, "FAILED: mark takes one of: %s, then yes or no." % ", ".join(ids), None)
+    res.setdefault("checks", {})[a[0]] = {"ok": a[1] == "yes", "why": " ".join(a[2:]) or "(no words given)",
+                                          "at": C.iso(), "by": os.environ.get("SUDO_USER") or "a person",
+                                          "version": VERSION["now"]}
+    if a[0] == ALARM and a[1] == "yes":
+        res["alarm_print"] = alarm_print(lay)
+    return res
+
+
+def report(lay, res):
+    got = res.get("checks", {})
+    for cid, words in CHECKS:
+        r = got.get(cid)
+        if r is None:
+            print("  ? %-40s %s: still owed" % (cid, words))
+        elif not current(res, r):
+            print("  ? %-40s %s: %s (it said %s on %s, %s)" % (cid, words, STALE_WORDS, "yes" if r.get("ok") else "no",
+                                                             r.get("at"), r.get("by")))
+        else:
+            print("  %s %-40s %s: %s (%s, %s)" % ("+" if r["ok"] else "x", cid, words, r.get("why"), r.get("by"), r.get("at")))
+
+
+def main(argv):
+    verbs = {"run": v_run, "before-restart": v_before, "after-restart": v_after, "stop-heartbeat": v_stop_hb,
+             "start-heartbeat": v_start_hb, "mark": v_mark, "report": lambda lay, res, a: res}
+    if not argv or argv[0] not in verbs:
+        print("FAILED: usage: accept %s" % " | ".join(verbs))
+        return 2
+    quiet = argv[0] == "run" and "--one-line" in argv[1:]
+    try:
+        lay = C.load_layout()
+        if os.geteuid() != 0 and not lay.get("test_mode"):
+            raise C.Stop(2, "FAILED: the acceptance runs as root.", "sudo %s %s" % (os.path.join(HERE, "accept"), " ".join(argv)))
+        VERSION["now"] = kit_version(lay)
+        res = load(lay)
+        res = verbs[argv[0]](lay, res, [x for x in argv[1:] if x != "--one-line"])
+        mark_accepted(lay, res)
+        save(lay, res)
+    except C.Stop as stop:
+        print(stop.line)
+        if stop.nxt:
+            print("Next: %s" % stop.nxt)
+        return stop.code
+    s = summary(lay, res)
+    good = not s["failed"] and (not s["missing"] or bool(s["accepted_at"]))
+    if quiet:
+        print(one_line(lay, res))
+        return 0 if good else 1
+    report(lay, res)
+    if s["accepted_at"]:
+        # a record now: a failed line needs a look; an owed test is shown and never blocks
+        print("%s on '%s'. %s" % ("ACCEPTED" if good else "NEEDS A LOOK", lay["computer"], one_line(lay, res)))
+        return 0 if good else 1
+    print("NOT YET: %d of %d results hold. Nothing counts as handed over until every line is +." % (s["holds"], s["total"]))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

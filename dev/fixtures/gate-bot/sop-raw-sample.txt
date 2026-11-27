@@ -1,0 +1,779 @@
+货要送对、准时送到，钱要在 30 天里面收回来
+Page author: Lim · Reviewed: 2026-11-13 · Source: the page author's second brain. This page is a read-only mirror: an edit made here is overwritten by the next push; a change goes to the page author.
+When this runs
+Trigger: 客人 WhatsApp Lim 或 Mei 下单 (voice note 或手写单照片)
+Finished when: 钱进来了，Siew Ling 在 SQL Account mark paid
+
+
+#
+
+Step
+
+R
+
+A
+
+C
+
+I
+
+Done looks like
+
+Read first
+
+1
+
+收客人 WhatsApp 来的单 (voice note 或手写单照片)
+
+Lim
+
+Lim
+
+-
+
+-
+
+单在 Lim 的 WhatsApp
+
+-
+
+2
+
+收客人 WhatsApp 来的单 (voice note 或手写单照片)
+
+Mei
+
+Lim
+
+-
+
+-
+
+单在 Mei 的 WhatsApp
+
+-
+
+3
+
+有时把单打进 Google Sheet "Orders 2026"，急的单跳过
+
+Mei
+
+Lim
+
+-
+
+-
+
+"Orders 2026" 多一行 (急的单没有)
+
+-
+
+4
+
+把客人的 WhatsApp 单 forward 给 Ah Hock (private chat)
+
+Mei
+
+Lim
+
+-
+
+Ah Hock
+
+Ah Hock 的 private chat 里有客人的单
+
+-
+
+5
+
+自己接的单跟 Ah Hock 讲：人在店里就当面讲，不在就 WhatsApp 或者打电话，看情况；急的单自己打电话给他
+
+Lim
+
+Lim
+
+-
+
+Ah Hock
+
+当面和电话讲的没有留下；WhatsApp 的在 Ah Hock 手机里
+
+-
+
+6
+
+批新客人的 credit、超过 5% 的 discount，把「OK 批」的 WhatsApp forward 给 Siew Ling，或在 office 直接跟她讲
+
+Lim
+
+Lim
+
+-
+
+Siew Ling
+
+Siew Ling 的 WhatsApp 里有「OK 批」(当面讲的没有留下)
+
+-
+
+7
+
+在仓库拣货，在 carbon book 手写 DO (号码印好)
+
+Ah Hock
+
+Lim
+
+-
+
+Raju
+
+carbon book 里有一张写好的 DO，号码印好
+
+-
+
+8
+
+黄色那联收进仓库 office 的 box file，一个月一个
+
+Ah Hock
+
+Lim
+
+-
+
+-
+
+那个月的 box file 里有黄色那联
+
+-
+
+9
+
+送货，客人在 DO 上签名
+
+Raju
+
+Lim
+
+-
+
+-
+
+DO 上有客人签名
+
+-
+
+10
+
+拍签好的 DO 发去 "Delivery" group (有时忘记拍)
+
+Raju
+
+Lim
+
+-
+
+Siew Ling
+
+Delivery group 里有签好的 DO 照片
+
+-
+
+11
+
+看到 DO 照片，在 SQL Account 开 invoice (号码 SQL 出)
+
+Siew Ling
+
+Lim
+
+-
+
+-
+
+SQL Account 里有这张 invoice，号码 SQL 出
+
+-
+
+12
+
+invoice PDF WhatsApp 给客人
+
+Siew Ling
+
+Lim
+
+-
+
+-
+
+客人的 WhatsApp 里有那份 PDF
+
+-
+
+13
+
+一个礼拜看一次 bank statement，在 SQL Account mark paid
+
+Siew Ling
+
+Lim
+
+-
+
+-
+
+SQL Account 里那张 invoice 显示 paid
+
+-
+
+14
+
+每个月 1 号在 SQL Account 印 Debtor Aging report，放在 Lim 桌上
+
+Siew Ling
+
+Lim
+
+-
+
+Lim
+
+Lim 桌上有这个月的 Debtor Aging report
+
+-
+
+15
+
+一个月看一次 overdue list (1 号 Siew Ling 放了才看)，自己打电话追客人；客人要迟付，答应了记在脑里
+
+Lim
+
+Lim
+
+-
+
+-
+
+没有写下来；list 上的客人都打过电话就算做完
+
+-
+
+
+Gap today
+
+Noticed only when
+
+Raju 忘记拍 DO 照片，Siew Ling 没看到照片就不会开 invoice，没人 check
+
+客人说没收到货，或者月尾 DO 号码跳号，Siew Ling 才发现
+The step table above is the Before: how the work is done today, and what staff follow until something lands. The After below is the decided new way; ## Data flow and ## Records belong to its steps. The day something lands (a machine is installed, or people really work the new way), the matching Before step is rewritten to read exactly as its After step.
+After
+
+
+#
+
+Step
+
+R
+
+A
+
+C
+
+I
+
+Done looks like
+
+Read first
+
+1
+
+收客人 WhatsApp 来的单 (voice note 或手写单照片)
+
+Lim
+
+Lim
+
+-
+
+-
+
+单在 Lim 的 WhatsApp
+
+-
+
+2
+
+收客人 WhatsApp 来的单 (voice note 或手写单照片)
+
+Mei
+
+Lim
+
+-
+
+-
+
+单在 Mei 的 WhatsApp
+
+-
+
+3
+
+把客人的 WhatsApp 单 forward 进 "Orders" group (Ah Hock、Siew Ling 在里面)
+
+Mei
+
+Lim
+
+-
+
+Ah Hock, Siew Ling
+
+"Orders" group 里有这张单
+
+-
+
+4
+
+自己接的单也 forward 进 "Orders" group；急的单 forward 完再打电话给 Ah Hock
+
+Lim
+
+Lim
+
+-
+
+Ah Hock
+
+"Orders" group 里有这张单
+
+-
+
+5
+
+批新客人的 credit、超过 5% 的 discount：在 "Orders" group 那张单下面 reply「OK 批」，这句本身就算数，当面讲的不算
+
+Lim
+
+Lim
+
+-
+
+Siew Ling
+
+那张单下面有 Lim 的「OK 批」
+
+-
+
+6
+
+从 "Orders" group 看单，在仓库拣货，在 carbon book 手写 DO (号码印好)
+
+Ah Hock
+
+Lim
+
+-
+
+Raju
+
+carbon book 里有一张写好的 DO，号码印好
+
+-
+
+7
+
+黄色那联收进仓库 office 的 box file，一个月一个
+
+Ah Hock
+
+Lim
+
+-
+
+-
+
+那个月的 box file 里有黄色那联
+
+-
+
+8
+
+送货，客人在 DO 上签名
+
+Raju
+
+Lim
+
+-
+
+-
+
+DO 上有客人签名
+
+-
+
+9
+
+拍签好的 DO 发去 "Delivery" group (有时忘记拍)
+
+Raju
+
+Lim
+
+-
+
+Siew Ling
+
+Delivery group 里有签好的 DO 照片
+
+-
+
+10
+
+看到 DO 照片，在 SQL Account 开 invoice (号码 SQL 出)；新客人和 discount 超过 5% 的单，照 "Orders" group 里 Lim 的「OK 批」开，不多填栏位
+
+Siew Ling
+
+Lim
+
+-
+
+-
+
+SQL Account 里有这张 invoice，号码 SQL 出
+
+SQL-Account
+
+11
+
+invoice PDF WhatsApp 给客人
+
+Siew Ling
+
+Lim
+
+-
+
+-
+
+客人的 WhatsApp 里有那份 PDF
+
+-
+
+12
+
+一个礼拜看两次 bank statement，在 SQL Account mark paid，其中一次在礼拜一早上
+
+Siew Ling
+
+Lim
+
+-
+
+-
+
+SQL Account 里那张 invoice 显示 paid
+
+SQL-Account
+
+13
+
+每个礼拜在 SQL Account 看快到期和刚过 due date 还没 paid 的 invoice，WhatsApp 客人一句提醒，附 invoice PDF
+
+Siew Ling
+
+Lim
+
+-
+
+-
+
+那些客人的 WhatsApp 都收到提醒和 PDF
+
+SQL-Account
+
+14
+
+每个礼拜一 mark paid 之后，在 SQL Account 印 Debtor Aging report，打电话追过了 due date 还没付的、答应迟付但日期过了的；客人要批 credit 或特别情况，转给 Lim
+
+Siew Ling
+
+Lim
+
+-
+
+Lim
+
+report 上的都打过；要 Lim 的已经转给他
+
+SQL-Account
+
+15
+
+客人答应迟付，在 SQL Account 那张 invoice 的 remark 写一句 (哪天付)，不另外填别的
+
+Siew Ling
+
+Lim
+
+-
+
+-
+
+那张 invoice 的 remark 有答应的日期
+
+SQL-Account
+
+16
+
+同一个礼拜一，在 "Delivery" group 按号码看一遍这礼拜的 DO 照片，号码跳掉的问 Raju
+
+Siew Ling
+
+Lim
+
+-
+
+Raju
+
+这礼拜的 DO 号码都看过，跳掉的问过 Raju
+
+-
+
+17
+
+处理 Siew Ling 转来的：批 credit、特别情况
+
+Lim
+
+Lim
+
+-
+
+Siew Ling
+
+转来的都回了 Siew Ling
+
+-
+Data flow
+
+
+Step
+
+Hand
+
+Writes
+
+Reads
+
+Class
+
+3
+
+-
+
+creates Order
+
+-
+
+-
+
+4
+
+-
+
+creates Order
+
+-
+
+-
+
+5
+
+-
+
+creates Credit or discount approval
+
+Order
+
+approve+money
+
+6
+
+-
+
+creates DO
+
+Order, Credit or discount approval
+
+-
+
+7
+
+-
+
+changes DO (黄色那联)
+
+-
+
+-
+
+8
+
+-
+
+changes DO (客人签名)
+
+-
+
+-
+
+9
+
+-
+
+changes DO (签好的照片)
+
+-
+
+-
+
+10
+
+-
+
+creates Invoice Table in SQL-Account
+
+DO, Credit or discount approval
+
+money
+
+11
+
+-
+
+changes Invoice Table (PDF 发给客人) in SQL-Account
+
+Invoice Table
+
+outward+money
+
+12
+
+-
+
+changes Invoice Table (paid) in SQL-Account
+
+Payment
+
+money
+
+13
+
+-
+
+changes Invoice Table (提醒过) in SQL-Account
+
+Invoice Table
+
+outward+money
+
+14
+
+-
+
+-
+
+Invoice Table
+
+money+outward
+
+15
+
+-
+
+changes Invoice Table (Remark) in SQL-Account
+
+Invoice Table [Late]
+
+money
+
+16
+
+-
+
+-
+
+DO
+
+-
+
+17
+
+-
+
+-
+
+Invoice Table [Late]
+
+approve+money
+Records
+
+
+Record
+
+Born in
+
+Reaches the Data Hub by
+
+Order
+
+WhatsApp ("Orders" group)
+
+none
+
+Credit or discount approval
+
+WhatsApp ("Orders" group)
+
+none
+
+DO
+
+carbon book
+
+none
+
+Invoice Table
+
+SQL-Account
+
+unknown
+
+Payment
+
+银行
+
+none
+Only the owner can do
+Before step 6 / After step 5: approve a new customer's credit and a discount above 5% (authority). In the After the 「OK 批」 reply under the order in the "Orders" group is the approval; a word in the office does not count.
+After step 17: the credit asks and special cases Siew Ling passes on while chasing (authority).
+Special cases
+Ah Hock off: Lim picks the goods and writes the DO himself.
+Known unresolved
+Orders Watcher (drafts the Order from the "Orders" group, one card twice a day to Mei, to Lim when Mei is not on Lark): declined. The card is pressed in Lark only and nobody here uses Lark; Mei will not learn it and Lim will not take the cards ("卡落到我这边我更不要，我已经够忙了").
+DO Watcher and its evening list (jumped DO numbers, orders past date with no DO, DOs that match no order): Lim wants the list but not the card (Raju is not on Lark, and not to Lim). The list cannot exist without DO records, which need a pressed card. Meanwhile Raju's missed photo is found within a week by Siew Ling's Monday scan (After step 16), not the same day.
+Approval Watcher (drafts the approval from 「OK 批」, one card a day to Lim): declined, same reason.
+Overdue warning before the pick: needs the customer confirmed on the Orders Watcher's card, so it went with that Watcher.
+Measuring on time (order date against the DO photo time): needs the Orders and DO Watchers, so it went with them. Lim: "准时现在我大概心里有数，以后再讲".
+Walk-in sales are not in this SOP: who invoices them and how payment is taken, Lim will ask Siew Ling and Mei.
+SQL Account API: ask the vendor. If there is none, how often Siew Ling exports the CSV is decided with Lim then; nothing is asked of her until that is settled.
+Mark paid twice a week (After step 12): Lim will ask Siew Ling whether she has the time.
+Attachments
+Order-to-Payment/flow.html: the swimlane map, Before and After boards.
+Published 2026-11-22 · fingerprint f60b5c3a36bf

@@ -1,0 +1,33 @@
+{
+ "about": [
+  "The Claude route of this computer: which login every resident machine's `claude -p` runs on. Read by claude-route.mjs (the daemons) and claude_route.py (the install verbs and the switch itself), so the two cannot drift.",
+  "Off (the default, and what an absent file means): the Claude subscription login this computer already uses, unchanged. On: the company's Claude Console API key, kept in the login Keychain item below and handed to Claude Code by an `apiKeyHelper` in each machine's own settings file, never through the environment.",
+  "Claude Code names the route it came up on in its first stream event (system/init `apiKeySource`): `none` for a subscription login, `apiKeyHelper` for the helper, `ANTHROPIC_API_KEY` for a key in the environment (probed on Claude Code 2.1.310). A run whose route is not the one this file asks for is refused at that event, before the model is asked anything.",
+  "ANTHROPIC_AUTH_TOKEN and the provider switches bill elsewhere while init still says `none`, so they are stripped from every run's environment and refused in his own Claude settings, never trusted to the init check."
+ ],
+ "dir": "Library/Application Support/breakthrough-company-os",
+ "route_file": "claude-route.json",
+ "cost_dir": "claude-cost",
+ "keychain": {"service": "breakthrough-company-os", "account": "claude-api-key"},
+ "security_bin": "/usr/bin/security",
+ "api_key_source": {"subscription": "none", "api-key": "apiKeyHelper"},
+ "key_env": [
+  "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL",
+  "ANTHROPIC_VERTEX_PROJECT_ID", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_BASE_URL", "ANTHROPIC_FOUNDRY_RESOURCE",
+  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "AWS_BEARER_TOKEN_BEDROCK"
+ ],
+ "key_env_prefix": "ANTHROPIC_",
+ "rate_limit": {
+  "about": [
+   "The subscription's usage comes from the rate_limit_event line Claude Code writes into every stream-json run, read by the program that ran it. The newest one is kept in one small file in the same folder as the route switch, written atomically, mode 0644, and only ever replaced by a newer one.",
+   "Only these fields are kept, under their own names (the real event, Claude Code 2.1.310). No account, organisation, uuid or session id. `utilization` is a fraction (0.59 is 59%). A window the event does not carry is left out, never written as zero."
+  ],
+  "file": "claude-usage.json",
+  "event_type": "rate_limit_event",
+  "info_key": "rate_limit_info",
+  "info_fields": ["status", "rateLimitType", "isUsingOverage", "overageStatus", "resetsAt"],
+  "windows_key": "unifiedWindows",
+  "window_fields": ["utilization", "resetsAt"]
+ },
+ "user_settings": [".claude/settings.json", ".claude/settings.local.json"]
+}

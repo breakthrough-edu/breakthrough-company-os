@@ -1,0 +1,55 @@
+#!/usr/bin/python3 -I
+"""claude-bot: how every bot on the company computer starts Claude Code.
+
+The bots run as LaunchDaemons under the bot user with nobody logged in on the screen, so a
+subscription `/login` kept in the bot user's login Keychain can never be read. So the
+bots work on a `claude setup-token` login, which needs no Keychain. This wrapper puts the setup-token, read from
+the bot user's key file `claude/setup-token` through keyfile-security, into the environment of the
+one claude process it starts, and nowhere else (never a file, a log or a command line).
+
+Route (the Claude route switch, off by default): the bot user's own switch file,
+`<bot home>/Library/Application Support/breakthrough-company-os/claude-route.json`. Absent or off:
+the subscription, as above. On: claude starts with no setup-token at all, so the company key reaches
+it only through the machine's own apiKeyHelper settings (which the machine's prepare-schedule writes
+with this computer's keyfile-security), never both. A switch file that does not parse fails closed:
+nothing starts. On both routes every variable that bills or reroutes Claude Code (the route switch's list,
+every ANTHROPIC_ one, and a stray CLAUDE_CODE_OAUTH_TOKEN) is dropped first.
+
+Every bot's config names this file as its claude binary (`--claude-bin`).
+"""
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import bcos_common as C  # noqa: E402
+
+
+def main(argv):
+    with open(os.path.join(os.path.dirname(HERE), "machine.json")) as fh:
+        lay = json.load(fh)
+    claude = lay["claude"]["bin"]
+    route = C.read_route(lay)
+    env = C.strip_key_env(dict(os.environ))
+    if route["unreadable"]:
+        sys.stderr.write("claude-bot: the Claude route switch %s does not parse, so nothing starts until it is fixed "
+                         "(claude_route.py status, as the bot user).\n" % route["file"])
+        return 2
+    if not route["api_key"]:
+        p = subprocess.run([os.path.join(HERE, "keyfile-security"), "find-generic-password", "-s", "claude",
+                            "-a", "setup-token", "-w"], capture_output=True, text=True, timeout=30)
+        token = p.stdout.strip()
+        if p.returncode != 0 or not token:
+            # "not logged in" is one of the words the daemons' AUTH_ERROR already reads as a login fault.
+            sys.stderr.write("claude-bot: not logged in: the bot user's Claude login (key file claude/setup-token) "
+                             "could not be read; install a new one with: sudo bcos-fixed install-key --service "
+                             "claude --account setup-token\n")
+            return 41
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    os.execve(claude, [claude] + argv, env)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
