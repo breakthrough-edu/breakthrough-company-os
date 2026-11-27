@@ -2714,8 +2714,8 @@ def r8c_docs():
             and re.search(r"(?i)second desktop", one) is not None,
         "One desktop: the weaker separation said (Homebrew node and claude, install source, home readable)": "Homebrew" in one
             and "node" in one and "claude" in one and re.search(r"(?i)install source", one) is not None and re.search(r"(?i)home folder", one) is not None,
-        "One desktop: chmod go-rx on the Chief's home is a step to do, untested, and not in install.sh":
-            "chmod go-rx" in one and re.search(r"(?i)not (yet )?tested|untested|not been tried", one) is not None and "go-rx" not in kit_tool,
+        "One desktop: chmod go-rx on the Chief's home is a step done by hand, checked afterwards with self-check, and not in install.sh":
+            "chmod go-rx" in one and "self-check" in one and re.search(r"(?i)no script does this step", one) is not None and "go-rx" not in kit_tool,
         "One desktop: after a restart the Chief logs in at the screen, not the maintenance account": re.search(
             r"(?i)the Chief logs in at the screen", one) is not None and "LaunchAgent" in one,
         "One desktop: Screen Sharing lets in the maintenance account and the Chief; Remote Login stays maintenance alone":

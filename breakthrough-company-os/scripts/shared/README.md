@@ -106,4 +106,4 @@ The Requests table of the Operations Base, written as the machine's own app. Col
 
 ## Tests
 
-`python3 dev/shared-accept.py`: the JS unit checks (`dev/fixtures/shared/unit.mjs`), the Python reader over the same cases and the two compared, then the registry, Requests and the person writer end to end against `dev/fixtures/watcher/fake-lark-cli.py`, the beat read across languages, and the two changes outside this folder that came with it.
+`python3 dev/shared-accept.py`: the JS unit checks (`dev/fixtures/shared/unit.mjs`), the Python reader over the same cases and the two compared, then the registry, Requests and the person writer end to end against `dev/fixtures/watcher/fake-lark-cli.py`, and the beat read across languages.

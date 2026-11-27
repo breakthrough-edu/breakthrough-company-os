@@ -35,8 +35,8 @@ A company has one Support bot, with its own Lark app (it is a door of its own, a
 
 ## Edges, said plainly
 
-- Who is on the roster is matched by the Person cell as this app reads it. That the Staff Roster's Person reads back in this app's own open_id space, and that a direct message to that open_id reaches the person, has not been checked on a live tenant: a known limitation (the Gate bot matches people the same way).
-- A row's link is the Operations Base's URL with `?table=...&record=...`; that Lark opens the record from it has not been checked on a live tenant: a known limitation. With no URL in the state file, a message names the row by its id instead.
+- Who is on the roster is matched by the Person cell as this app reads it (the Gate bot matches people the same way).
+- A row's link is the Operations Base's URL with `?table=...&record=...`. With no URL in the state file, a message names the row by its id instead.
 - A message written while the bot was down is read on restart only from chats it already knows (people who wrote to it before). A first message from someone new, sent while it was down, is not seen.
 - The usage line is 80% by design; it is not a setting.
 - No reminder for a Data CR waiting on an approver: the Gate bot owns that.

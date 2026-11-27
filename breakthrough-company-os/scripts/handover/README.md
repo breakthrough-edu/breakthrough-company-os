@@ -17,7 +17,7 @@ The session flow that uses it is `references/someone-leaves.md`; the successor's
 From the Machine Registry (rows not removed) and, for a Lead, the Brain Registry:
 
 - **MUST**, each with its reason: a row whose `Key account` names them; a row whose `Built by` or `Secret seen by` names them; their own `Remote Port` (reset, then disable); a Lead's Brain Registry `Person app` (reset, then disable); and, when they hold the Super Admin tick, every gate app and the company computer's own apps (with `--kit`).
-- **IF SEEN**, for a Lead or the Super Admin only: a gate app (Pipe, Watcher, Gate bot, Support bot, Auditor) whose `Built by` and `Secret seen by` are both empty, so nobody can say: reset it when they ever saw its Secret (typed it, or held developer or administrator on the app; operations cannot see it, tested).
+- **IF SEEN**, for a Lead or the Super Admin only: a gate app (Pipe, Watcher, Gate bot, Support bot, Auditor) whose `Built by` and `Secret seen by` are both empty, so nobody can say: reset it when they ever saw its Secret (typed it, or held developer or administrator on the app; operations cannot see it).
 - **Nothing** else. Being a Confirmer is a Duty, not a reason: their login is deleted on the computer that holds it and another Confirmer is named. Staff never saw a Secret, so a staff member with none of the reasons above resets nothing.
 
 Duties are listed apart, for the Chief to hand on: Confirmer and Backup confirmer in the Machine Registry; Approver, Backup approver and Data Owner in the Table Registry. A missing column reads as empty.

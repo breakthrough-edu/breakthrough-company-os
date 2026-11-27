@@ -14,7 +14,7 @@ The always-on computer the company's machines live on. How to set one up is [ref
 
 ## Why a key file and not the login Keychain
 
-FileVault is on and automatic login is off, so after a restart the computer waits locked, is unlocked over SSH, and then runs with nobody logged in on the screen (seen in a live test). A login Keychain is unlocked only by a login at the screen, and a LaunchAgent runs only in one. So every machine here is a LaunchDaemon under the bot user, and each key is a file the bot user owns, at `<bot home>/keys/<service>/<account>`, mode 0600, in a 0700 folder. The service and account are the same names the Keychain item had, so the Machine Registry's `Key location` rule does not change. The maintenance account is refused by the file system, which `fixed/accept` proves.
+FileVault is on and automatic login is off, so after a restart the computer waits locked, is unlocked over SSH, and then runs with nobody logged in on the screen. A login Keychain is unlocked only by a login at the screen, and a LaunchAgent runs only in one. So every machine here is a LaunchDaemon under the bot user, and each key is a file the bot user owns, at `<bot home>/keys/<service>/<account>`, mode 0600, in a 0700 folder. The service and account are the same names the Keychain item had, so the Machine Registry's `Key location` rule does not change. The maintenance account is refused by the file system, which `fixed/accept` proves.
 
 ## The layout (`machine.json`)
 

@@ -14,7 +14,7 @@ People are named by what they do: the **Chief** (whoever owns the company's syst
 - the **Auditor**: a daily job that reports what is wrong in the wiki and the Data Hub into Requests;
 - the **Watcher**: it drafts records from a WhatsApp group, the Watcher bot's private chat or a Lark Form's Intake Table, and writes each one into the Data Hub only when its Confirmer presses a Lark card. A money record waits for its approver, is reminded at the table's Overdue hours, goes to the Backup approver at twice that (the first press wins), and expires unwritten after 7 days;
 - the **Pipe**: it copies records from other software into one Mirror table of the Data Hub, one way, and nothing else;
-- the **Remote Port**: the Chief's own Claude Code Session, reached from their Lark private chat when they are away from the desk. Five kinds of command (a message to anyone, deleting, changing who can see something, publishing, named money commands) are held by a gate and run only when the Chief presses the card, by the program, byte for byte. How it is built and where its edges are: [breakthrough-company-os/scripts/remote-port/README.md](breakthrough-company-os/scripts/remote-port/README.md);
+- the **Remote Port**: the Chief's own Claude Code Session, reached from their Lark private chat when they are away from the desk. Seven kinds of command (a message to anyone, deleting, changing who can see something, publishing, named money commands, reaching an address or host outside, running something outside the gate) are held by a gate and run only when the Chief presses the card, by the program, byte for byte. How it is built and where its edges are: [breakthrough-company-os/scripts/remote-port/README.md](breakthrough-company-os/scripts/remote-port/README.md);
 - the **maintenance folder**: the Super Admin's own folder, opened in Claude Code, where `./maint` looks after the company computer; the steps only the Chief may take are printed for the Chief;
 - **someone leaves**: `handover.py` and the `breakthrough-someone-leaves` skill walk the Chief through a person leaving, part by part, with a check after each; nothing they made is deleted.
 
@@ -76,6 +76,6 @@ python3 dev/maintenance-accept.py
 python3 dev/handover-accept.py --msb <path to your my-second-brain checkout>
 ```
 
-Offline: a fake lark-cli, a fake Keychain and a local token server; no network. Run them one at a time. With `--msb` left out, `auditor-accept.py` and `handover-accept.py` look for a `my-second-brain` checkout beside this repo. `pipe-accept.py --live` also runs its part against a real Lark test organization.
+Offline: a fake lark-cli, a fake Keychain and a local token server; no network. Run them one at a time. With `--msb` left out, `auditor-accept.py` and `handover-accept.py` look for a `my-second-brain` checkout beside this repo. `pipe-accept.py --live` also runs one part against a Lark organization you name.
 
 MIT License.

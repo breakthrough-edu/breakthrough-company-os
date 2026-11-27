@@ -35,6 +35,6 @@ Drafts the records people used to retype from a Channel, and writes each one int
 - Voice notes and videos are not read; a photo WhatsApp has not downloaded is not read; an Intake Table's attachment is not read. The card lists each.
 - A link or person column is not drafted in this version.
 - The photo itself is not shown inside the card.
-- The model sees every ticked group member's words, on the owner's own Claude login (or, with the API key switch on, the company's own key). PDPA applies to that; this is not legal advice.
+- The model sees every ticked group member's words, on the Chief's own Claude login (or, with the API key switch on, the company's own key). PDPA applies to that; this is not legal advice.
 - Every drafting run is held to the Claude route the API key switch names: a run that comes up on the other login is stopped at its first event and drafting pauses until `check` passes; each run's cost is added to this month's file under `~/Library/Application Support/breakthrough-company-os/claude-cost/`.
 - WhatsApp has not approved reading its database. An update can stop route a without notice; until a fix, forwarding into the bot (route d) is the way in.
