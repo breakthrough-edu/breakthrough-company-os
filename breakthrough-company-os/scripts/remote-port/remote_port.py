@@ -737,19 +737,60 @@ def plist_for(cfg, probe=False):
     return p
 
 
+def mc():
+    """The skill's machine_code.py (shared/), or None in an installed copy, which never judges itself."""
+    path = os.path.normpath(os.path.join(HERE, "..", "shared", "machine_code.py"))
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location("machine_code", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def code_plan():
+    """What install writes into <home>/code today: the daemon, the shared code under shared/, and the
+    package.json that maps '#shared/' there. install_code and code-status read this one list."""
+    return ([(f, os.path.join(DAEMON, f)) for f in DAEMON_FILES]
+            + [(os.path.join("shared", f), os.path.join(SHARED, f)) for f in SHARED_FILES]
+            + [("package.json", ("text", CODE_PACKAGE))])
+
+
 def install_code(home):
-    """The daemon into <home>/code and the shared code into <home>/code/shared, with the
-    package.json that maps '#shared/' there."""
-    code = os.path.join(home, "code")
-    os.makedirs(code, mode=0o700, exist_ok=True)
-    os.makedirs(os.path.join(code, "shared"), mode=0o700, exist_ok=True)
-    for f in DAEMON_FILES:
-        shutil.copy2(os.path.join(DAEMON, f), os.path.join(code, f))
-    for f in SHARED_FILES:
-        shutil.copy2(os.path.join(SHARED, f), os.path.join(code, "shared", f))
-    with open(os.path.join(code, "package.json"), "w") as fh:
-        fh.write(CODE_PACKAGE)
-    return code
+    """The code plan into <home>/code, with the record of what was written."""
+    return mc().write_plan(code_plan(), os.path.join(home, "code"))
+
+
+def write_launch_files(home, cfg):
+    """The parts of an install made from this computer's config: the gate's settings and both plists.
+    prepare-schedule and apply-code both write them."""
+    write_json(os.path.join(home, "claude-settings.json"), settings_for(cfg))
+    os.makedirs(cfg["log_dir"], exist_ok=True)
+    paths = {}
+    for probe in (True, False):
+        pl = plist_for(cfg, probe)
+        paths[probe] = os.path.join(home, "%s.plist" % pl["Label"])
+        with open(paths[probe], "wb") as fh:
+            plistlib.dump(pl, fh)
+    return paths
+
+
+def machine(home):
+    """What apply-code needs to know about this Remote Port."""
+    cfg = load_config(home)
+
+    def busy():
+        hb = mc().live_beat(home) or {}  # a stopped machine's last beat never reads as busy
+        if hb.get("running") or (hb.get("waiting") or 0) > 0:
+            return "is working on a job from the phone (or has one waiting)"
+        return None
+    return {"home": home, "name": cfg["name"], "kind": "remote-port", "labels": [label_of(cfg), label_of(cfg, True)],
+            "daemon": True, "plan": code_plan(), "busy": busy, "lock": None,
+            "regenerate": lambda: write_launch_files(home, cfg),
+            "check": [sys.executable, os.path.abspath(__file__), "check", "--home", home],
+            "check_note": "it sends one test message to your chat with the Remote Port and reads the gate; then send "
+                          "it one message from your phone and see the 看 reaction.",
+            "log_file": cfg.get("log_file")}
 
 
 def verb_prepare(args):
@@ -761,14 +802,7 @@ def verb_prepare(args):
     if not cfg.get("owner_open_id") or not cfg.get("chat_id"):
         return EXIT_CONFIG, "FAILED: the Remote Port is not paired yet.", "python3 remote_port.py pair --home %s" % shlex.quote(home)
     install_code(home)
-    write_json(os.path.join(home, "claude-settings.json"), settings_for(cfg))
-    os.makedirs(cfg["log_dir"], exist_ok=True)
-    paths = {}
-    for probe in (True, False):
-        pl = plist_for(cfg, probe)
-        paths[probe] = os.path.join(home, "%s.plist" % pl["Label"])
-        with open(paths[probe], "wb") as fh:
-            plistlib.dump(pl, fh)
+    paths = write_launch_files(home, cfg)
     agents = "~/Library/LaunchAgents"
     a_probe = "%s/%s.plist" % (agents, label_of(cfg, True))
     a_main = "%s/%s.plist" % (agents, label_of(cfg))
@@ -1226,7 +1260,11 @@ def main(argv=None):
     q.add_argument("--code", help=argparse.SUPPRESS)
     for verb in ("check", "status", "prepare-schedule", "remove"):
         sub.add_parser(verb).add_argument("--home", required=True)
+    if mc():
+        mc().add_verbs(sub)
     args = ap.parse_args(argv)
+    if args.verb in ("code-status", "apply-code"):
+        return mc().run_verb(args, HERE, os.path.abspath(os.path.expanduser(args.home)), "remote_port.py", machine, Stop)
     try:
         fn = {"configure": verb_configure, "pair": verb_pair, "prepare-schedule": verb_prepare, "check": verb_check,
               "status": verb_status, "remove": verb_remove}[args.verb]
@@ -1236,6 +1274,8 @@ def main(argv=None):
     print(line)
     if nxt:
         print("Next: %s" % nxt)
+    if mc() and getattr(args, "home", None):
+        mc().tail(args, HERE, os.path.abspath(os.path.expanduser(args.home)), code_plan, ("check", "pair", "remove"))
     return code
 
 

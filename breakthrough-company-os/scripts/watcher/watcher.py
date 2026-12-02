@@ -888,25 +888,61 @@ def plist_for(cfg):
                                      "SHELL": "/bin/zsh", "LANG": os.environ.get("LANG", "en_US.UTF-8")}}
 
 
+def mc():
+    """The skill's machine_code.py (shared/), or None in an installed copy, which never judges itself."""
+    path = os.path.normpath(os.path.join(HERE, "..", "shared", "machine_code.py"))
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location("machine_code", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def code_plan():
+    """What install writes into <home>/code today: the daemon, its sources, the shared code, and the Python it
+    runs for the registry check (this script with pipe.py and remote_port.py beside it). install_code and
+    code-status read this one list."""
+    pdir = os.path.dirname(os.path.abspath(pipe.__file__))
+    return ([(f, os.path.join(DAEMON, f)) for f in DAEMON_FILES]
+            + [(os.path.join("sources", f), os.path.join(DAEMON, "sources", f)) for f in SOURCE_FILES]
+            + [(os.path.join("shared", f), os.path.join(SHARED, f)) for f in SHARED_FILES]
+            + [(os.path.join("pipe", f), os.path.join(pdir, f)) for f in PIPE_FILES]
+            + [(os.path.join("remote-port", "remote_port.py"), os.path.abspath(rp.__file__)),
+               ("watcher.py", os.path.abspath(__file__)),
+               ("package.json", ("text", CODE_PACKAGE))])
+
+
 def install_code(home):
-    """The daemon into <home>/code, its sources, the shared code, and the Python it runs for the
-    registry check (this script with pipe.py and remote_port.py beside it)."""
-    code = os.path.join(home, "code")
-    for d in ("", "shared", "sources", "pipe", "remote-port"):
-        os.makedirs(os.path.join(code, d), mode=0o700, exist_ok=True)
-    for f in DAEMON_FILES:
-        shutil.copy2(os.path.join(DAEMON, f), os.path.join(code, f))
-    for f in SOURCE_FILES:
-        shutil.copy2(os.path.join(DAEMON, "sources", f), os.path.join(code, "sources", f))
-    for f in SHARED_FILES:
-        shutil.copy2(os.path.join(SHARED, f), os.path.join(code, "shared", f))
-    for f in PIPE_FILES:
-        shutil.copy2(os.path.join(os.path.dirname(pipe.__file__), f), os.path.join(code, "pipe", f))
-    shutil.copy2(rp.__file__, os.path.join(code, "remote-port", "remote_port.py"))
-    shutil.copy2(os.path.abspath(__file__), os.path.join(code, "watcher.py"))
-    with open(os.path.join(code, "package.json"), "w") as fh:
-        fh.write(CODE_PACKAGE)
-    return code
+    """The code plan into <home>/code, with the record of what was written."""
+    return mc().write_plan(code_plan(), os.path.join(home, "code"))
+
+
+def write_launch_files(home, cfg):
+    """The drafting settings and the plist, from this computer's config: prepare-schedule and apply-code."""
+    rp.write_json(os.path.join(home, "claude-settings.json"), draft_settings(cfg))
+    os.makedirs(cfg["log_dir"], exist_ok=True)
+    path = os.path.join(home, "%s.plist" % LABEL)
+    with open(path, "wb") as fh:
+        plistlib.dump(plist_for(cfg), fh)
+    return path
+
+
+def machine(home):
+    """What apply-code needs to know about this computer's Watcher."""
+    cfg = load_config(home)
+
+    def busy():
+        hb = mc().live_beat(home) or {}  # a stopped machine's last beat never reads as busy
+        if hb.get("drafting") or (hb.get("waiting") or 0) > 0:
+            return "is drafting cards from messages that came in (or has some waiting to be drafted)"
+        return None
+    return {"home": home, "name": "Watcher on %s" % cfg.get("machine", "this computer"), "kind": "watcher",
+            "labels": [LABEL], "daemon": True, "plan": code_plan(), "busy": busy, "lock": None,
+            "regenerate": lambda: write_launch_files(home, cfg),
+            "check": [sys.executable, os.path.abspath(__file__), "check", "--home", home],
+            "check_note": "it reads each watched source and the tables it writes to, and sends nothing.",
+            "log_file": cfg.get("log_file")}
 
 
 # The drafting runs' own settings: no hook of his ever runs inside one (a hook that waits for the
@@ -929,12 +965,7 @@ def verb_prepare(args):
         return EXIT_CONFIG, "FAILED: the owner is not paired yet.", "python3 watcher.py pair --home %s --person %s --owner ..." % (
             shlex.quote(home), cfg.get("owner"))
     install_code(home)
-    rp.write_json(os.path.join(home, "claude-settings.json"), draft_settings(cfg))
-    os.makedirs(cfg["log_dir"], exist_ok=True)
-    pl = plist_for(cfg)
-    path = os.path.join(home, "%s.plist" % LABEL)
-    with open(path, "wb") as fh:
-        plistlib.dump(pl, fh)
+    path = write_launch_files(home, cfg)
     agent = "~/Library/LaunchAgents/%s.plist" % LABEL
     route_a = any(w["route"] == "whatsapp" for w in cfg.get("watchers", []))
     print("Prepared, loaded nothing. In this order:")
@@ -1038,7 +1069,11 @@ def main(argv=None):
     r.add_argument("--watcher")
     for verb in ("check", "status", "prepare-schedule", "groups", "preflight"):
         sub.add_parser(verb).add_argument("--home")
+    if mc():
+        mc().add_verbs(sub, home_required=False)
     args = ap.parse_args(argv)
+    if args.verb in ("code-status", "apply-code"):
+        return mc().run_verb(args, HERE, home_of(args), "watcher.py", machine, (Stop, pipe.Stop))
     fn = {"configure": verb_configure, "add-watcher": verb_add_watcher, "pair": verb_pair, "check": verb_check,
           "status": verb_status, "prepare-schedule": verb_prepare, "remove": verb_remove, "groups": verb_groups,
           "preflight": verb_preflight}[args.verb]
@@ -1052,6 +1087,8 @@ def main(argv=None):
     print(line)
     if nxt:
         print("Next: %s" % nxt)
+    if mc():
+        mc().tail(args, HERE, home_of(args), code_plan, ("check", "pair", "add-watcher", "remove", "preflight"))
     return code
 
 

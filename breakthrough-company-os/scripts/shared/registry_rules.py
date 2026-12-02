@@ -101,8 +101,9 @@ def check_info(info_rows, schema, data_hub=None, who="this machine"):
         return {"code": "schema-older" if older else "schema-newer", "exit": 4, "theirs": theirs, "mine": mine,
                 "why": "the registry is at schema %s, %s's code expects %s" % (theirs if theirs is not None else "none", who, mine),
                 "next": ("update the registry: the Chief runs the newer my-second-brain's registry script from their Session"
-                         if older else "update this side: install the matching breakthrough-company-os release on this "
-                                       "computer, then run prepare-schedule again")}
+                         if older else "update this side: update breakthrough-company-os on this computer (npx skills update -g), "
+                                       "then say \"apply the new version to my machines\" (把新版套到我的机器上) to a "
+                                       "Session; on the company computer, ./maint apply-update")}
     if data_hub and text_of(row.get("Data Hub base")).strip() != data_hub:
         return {"code": "hub", "exit": 2,
                 "why": "the registry describes Data Hub %s, %s is set up for %s" % (text_of(row.get("Data Hub base")), who, data_hub),

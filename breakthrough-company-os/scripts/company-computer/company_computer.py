@@ -141,6 +141,41 @@ def backup_rerun_line(lay, name):
     return "sudo %s restart '%s'" % (os.path.join(lay["paths"]["fixed"], "bcos-fixed"), name.replace("'", "'\\''"))
 
 
+def agent_of(m):
+    """The plist a machine's prepare-schedule writes in its home (named in machine.json from v1.1.0 on)."""
+    if m.get("agent"):
+        return m["agent"]
+    if m.get("kind") == "backup":
+        return os.path.join(m["home"], "com.my-second-brain.backup.plist")
+    return os.path.join(m["home"], "%s.plist" % m["label"])
+
+
+def prepared_daemon(lay, m, kit_plist):
+    """The LaunchDaemon the machine's prepared plist makes now (read as the bot user), keeping the kit's Label and
+    its own environment lines; None when there is none to read. A prepared plist that runs a program outside the
+    bot user's home and the fixed folder is refused, as add-machine refuses it."""
+    text = bot_read(lay, agent_of(m))
+    try:
+        agent = plistlib.loads(text.encode("utf-8")) if text is not None else None
+    except (ValueError, plistlib.InvalidFileException):
+        agent = None
+    if not isinstance(agent, dict):
+        return None
+    for p in [x for x in agent.get("ProgramArguments", []) if os.sep in x][1:]:
+        if not (under(p, lay["homes"]["bot"]) or under(p, lay["paths"]["fixed"])):
+            raise C.Stop(2, "FAILED: '%s''s prepared schedule runs %s, outside the bot user's home. Nothing was written."
+                         % (m["name"], p), "prepare it again as the bot user, with its home inside %s." % lay["homes"]["bot"])
+    d = C.daemon_plist(agent, lay)
+    d["Label"] = m["label"]
+    for k in C.KIT_ENV:
+        if k in (kit_plist.get("EnvironmentVariables") or {}):
+            d["EnvironmentVariables"][k] = kit_plist["EnvironmentVariables"][k]
+    for k in ("Umask", "UserName", "GroupName", "InitGroups"):
+        if k in kit_plist:
+            d[k] = kit_plist[k]
+    return d
+
+
 def upgrade_machines(kit, lay):
     """For machines added by an older version: every machine's kit plist gets Umask 077, a
     backup gets the private folders its config names, and a backup's plist gets its rerun
@@ -153,6 +188,14 @@ def upgrade_machines(kit, lay):
             with open(path, "rb") as fh:
                 d = plistlib.load(fh)
             changed = False
+            # A new version may change how a machine starts: its prepare (run by apply-update as the bot user) wrote a
+            # new plist in its home, and bcos-fixed apply-update then asked for this install. The kit's LaunchDaemon is
+            # rebuilt from it by add-machine's own rule; the kit's Label and its own lines stay.
+            fresh = prepared_daemon(lay, m, d)
+            if fresh is not None and C.job_of(fresh) != C.job_of(d):
+                d = fresh
+                changed = True
+                done.append("%s launchd file, from its newly prepared plist" % m["name"])
             if d.get("Umask") != 0o077:
                 d["Umask"] = 0o077
                 changed = True
@@ -377,20 +420,9 @@ def read_cfg(lay, home):
 
 
 def daemon_plist(agent, lay):
-    """A prepared LaunchAgent plist -> the same job as a LaunchDaemon under the bot user."""
-    bot, home = lay["users"]["bot"], lay["homes"]["bot"]
-    keep = ("Label", "ProgramArguments", "WorkingDirectory", "StandardOutPath", "StandardErrorPath", "RunAtLoad",
-            "KeepAlive", "ThrottleInterval", "StartInterval", "StartCalendarInterval", "WatchPaths", "ProcessType",
-            "EnvironmentVariables")
-    d = {k: agent[k] for k in keep if k in agent}
-    env = dict(d.get("EnvironmentVariables") or {})
-    env.update(HOME=home, USER=bot, LOGNAME=bot)
-    # the kit's node, claude and lark-cli folders first, then whatever the schedule had.
-    tools = C.tool_path(lay).split(":")
-    env["PATH"] = ":".join(tools + [x for x in str(env.get("PATH") or "").split(":") if x and x not in tools])
-    # whatever a machine writes (a backup copy, a log) is the bot user's alone
-    d.update(UserName=bot, GroupName=lay["users"].get("bot_group", "staff"), InitGroups=True, EnvironmentVariables=env, Umask=0o077)
-    return d
+    """A prepared LaunchAgent plist -> the same job as a LaunchDaemon under the bot user (the rule lives in the
+    fixed bcos_common.py, so apply-update compares with the very rule that wrote it)."""
+    return C.daemon_plist(agent, lay)
 
 
 def under(path, folder):
@@ -530,7 +562,7 @@ def verb_add_machine(a):
     os.makedirs(os.path.join(kit, "LaunchDaemons"), exist_ok=True)
     with open(os.path.join(kit, "LaunchDaemons", "%s.plist" % label), "wb") as fh:
         plistlib.dump(d, fh)
-    m.update(name=name, kind=a.kind, label=label, home=home,
+    m.update(name=name, kind=a.kind, label=label, home=home, agent=agent_path,
              plist=os.path.join(lay["paths"]["launchdaemons"], "%s.plist" % label))
     lay["machines"].append(m)
     filled = fill_log_dirs(lay)

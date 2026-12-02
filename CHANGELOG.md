@@ -2,6 +2,27 @@
 
 Newest first.
 
+## v1.1.0 · 2026-12-02
+
+Pairs with my-second-brain v5.3.0 or later (v5.0.0 still works; v5.3.0 adds the same check for the scheduled backup).
+
+### What changes for you
+
+- **Your machines can tell that they run an older copy, and take the new one on your word.** Every machine (Pipe, Remote Port, Watcher, Gate bot, Support bot, Auditor) runs its own copy of the code, made when it was installed, and an update never touches that copy. Now each one compares its copy with the skill, file by file, and `scripts/shared/local_code.py` lists every machine on your Mac with what is older. Saying **"apply the new version to my machines"** (「把新版套到我的机器上」) goes through them one at a time, on your yes: it leaves a machine alone while it is in the middle of a job (say the words again when it is done), keeps the old code in `code.previous/`, swaps in the new one, restarts a machine you already started (and only that: starting one, or reloading one whose launchd file changed, stays yours), runs its own check, and offers to put the old code back if the check fails. It never goes back on its own.
+- **Each machine's `status` gains one line** when its code is older than the skill, with the words to say. Other verbs from the new skill keep working on an older machine and add a one-line note; only a registry schema the machine cannot read stops it, and that stop now names the words.
+- **Every new install keeps a record** (`<home>/code/.installed.json`), so a later check can tell a file someone edited from an older version.
+- **The company computer:** `apply-update` now notices a new version that changes how a machine starts (its launchd file). It no longer restarts that machine the old way and calls it done: it says the company machine admin account must install, and restarts the others as before.
+
+### What you must do after updating
+
+1. Update both skills: `npx skills update -g my-second-brain`, then `npx skills update -g breakthrough-company-os`.
+2. Open a new Claude Code session and say "apply the new version to my machines". Every machine installed before this release reads as older once, because this release changed its code. Claude lists them first and changes nothing until you say yes to each.
+3. On the company computer: the fixed scripts changed, so the company machine admin account runs `write-install` from their own copy of the skill at this version, then `sudo sh install.sh` (references/set-up-the-company-computer.md, Part 2); after that, `./maint apply-update` as usual.
+
+### A standing rule from this release on
+
+A release that changes the shape of a file a machine keeps in its `state/` folder says so here, under "What you must do after updating", and says that putting the old code back is not available for it (the old code could not read what the new code wrote).
+
 ## v1.0.0 · 2026-11-27
 
 The first public release. Pairs with my-second-brain v5.0.0 or later.

@@ -282,6 +282,40 @@ def tool_path(lay):
     return ":".join(dirs + [d for d in SYSTEM_PATH if d not in dirs])
 
 
+# A machine's job as launchd runs it: the keys write-install takes from the plist its prepare-schedule wrote,
+# and the one rule that turns that plist into the LaunchDaemon (company_computer.py add-machine writes it;
+# bcos-fixed apply-update compares it, so a new version that changes how a machine starts is never called
+# taken while its LaunchDaemon still starts it the old way).
+JOB_KEYS = ("Label", "ProgramArguments", "WorkingDirectory", "StandardOutPath", "StandardErrorPath", "RunAtLoad",
+            "KeepAlive", "ThrottleInterval", "StartInterval", "StartCalendarInterval", "WatchPaths", "ProcessType",
+            "EnvironmentVariables")
+# Never part of the comparison: what the kit sets itself, and what a prepare copies from the environment of whoever
+# ran it (LANG comes from the admin's Terminal at setup and from the Super Admin's own Mac through ssh later).
+KIT_ENV = ("MSB_BACKUP_RERUN", "LANG")
+
+
+def daemon_plist(agent, lay):
+    """A prepared LaunchAgent plist -> the same job as a LaunchDaemon under the bot user."""
+    bot, home = lay["users"]["bot"], lay["homes"]["bot"]
+    d = {k: agent[k] for k in JOB_KEYS if k in agent}
+    env = dict(d.get("EnvironmentVariables") or {})
+    env.update(HOME=home, USER=bot, LOGNAME=bot)
+    # the kit's node, claude and lark-cli folders first, then whatever the schedule had.
+    tools = tool_path(lay).split(":")
+    env["PATH"] = ":".join(tools + [x for x in str(env.get("PATH") or "").split(":") if x and x not in tools])
+    # whatever a machine writes (a backup copy, a log) is the bot user's alone
+    d.update(UserName=bot, GroupName=lay["users"].get("bot_group", "staff"), InitGroups=True, EnvironmentVariables=env, Umask=0o077)
+    return d
+
+
+def job_of(d):
+    """The part of a LaunchDaemon a machine's prepare decides: its JOB_KEYS but the Label (the kit names it),
+    and its environment without the kit's own lines."""
+    out = {k: d.get(k) for k in JOB_KEYS if k != "Label"}
+    out["EnvironmentVariables"] = {k: v for k, v in (d.get("EnvironmentVariables") or {}).items() if k not in KIT_ENV}
+    return out
+
+
 def as_user(lay, user, argv, timeout=120, stdin=None):
     """Run argv as `user` (the bot user, or the maintenance account in a check), from a root fixed script."""
     pre = [x.replace("{user}", user) for x in lay["bins"]["run_as"]]

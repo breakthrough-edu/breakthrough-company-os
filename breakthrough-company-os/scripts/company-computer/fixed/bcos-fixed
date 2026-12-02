@@ -554,6 +554,35 @@ def fixed_changes(lay, r):
     return changed
 
 
+def agent_path(m):
+    """The plist a machine's prepare-schedule writes in its home (named in machine.json since v1.1.0)."""
+    if m.get("agent"):
+        return m["agent"]
+    if m.get("kind") == "backup":
+        return os.path.join(m["home"], "com.my-second-brain.backup.plist")
+    return os.path.join(m["home"], "%s.plist" % m["label"])
+
+
+def plist_changes(lay):
+    """The machines whose freshly prepared plist, turned into a LaunchDaemon by the rule write-install uses,
+    starts the job differently from the LaunchDaemon installed now. Only the admin installs a LaunchDaemon."""
+    changed = []
+    for m in lay.get("machines", []):
+        if not m.get("prepare"):
+            continue
+        try:
+            with open(agent_path(m), "rb") as fh:
+                agent = plistlib.load(fh)
+            with open(m["plist"], "rb") as fh:
+                installed = plistlib.load(fh)
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            changed.append(m["name"])  # cannot tell: never called taken
+            continue
+        if C.job_of(C.daemon_plist(agent, lay)) != C.job_of(installed):
+            changed.append(m["name"])
+    return changed
+
+
 def v_apply_update(lay, a):
     bot = lay["users"]["bot"]
     git = bins(lay, "git")
@@ -598,13 +627,23 @@ def v_apply_update(lay, a):
                 return 3, "FAILED: '%s' did not take the new version (exit %s): %s" % (m["name"], code, C.first_line(so)), \
                     "sudo bcos-fixed self-check"
     stopped = paused(lay)
+    # A machine whose new version starts differently (its plist) is not restarted: a restart would run it with the
+    # LaunchDaemon installed now, the old way. Only the admin's write-install and install.sh change that.
+    relaunch = plist_changes(lay)
     for m in lay.get("machines", []):
-        if m["name"] not in stopped:
+        if m["name"] not in stopped and m["name"] not in relaunch:
             launchctl(lay, "kickstart", "-k", "system/%s" % m["label"])
     # the acceptance's automatic lines, again, and its one line
     code, so, se = C.run([os.path.join(HERE, "accept"), "run", "--one-line"], timeout=900)
     print(([x for x in (so or "").splitlines() if x.startswith("Acceptance:")] or
            ["Acceptance: its automatic checks did not answer (exit %s)" % code])[-1])
+    if relaunch:
+        return 2, "NEEDS THE ADMIN: %s; the new version changes how %s start%s (the launchd file), so %s not restarted " \
+            "and still start%s the old way; every other machine took it and was restarted." % (
+                "; ".join(moved), ", ".join("'%s'" % n for n in relaunch), "s" if len(relaunch) == 1 else "",
+                "it was" if len(relaunch) == 1 else "they were", "s" if len(relaunch) == 1 else ""), \
+            "the company machine admin account, at this computer: write-install from their own copy of the skill at the new " \
+            "version, then sudo sh install.sh (references/set-up-the-company-computer.md, Part 2); then sudo bcos-fixed self-check."
     return 0, "UPDATED: %s; every machine took it and was restarted." % "; ".join(moved), "sudo bcos-fixed self-check"
 
 

@@ -418,7 +418,7 @@ def part_c(e):
     check("C4", "the Keychain account follows the schema's own examples (ASCII and Chinese names)", got == ex, got)
     # local_status.py and dashboard.py are read-only tools a person runs from the skill, never a machine's code
     shared_now = sorted(f for f in os.listdir(SHARED) if f != "README.md" and os.path.isfile(os.path.join(SHARED, f))
-                        and not f.startswith(".") and f not in ("local_status.py", "dashboard.py"))
+                        and not f.startswith(".") and f not in ("local_status.py", "local_code.py", "dashboard.py", "machine_code.py"))
     check("C5", "the install copies every file of scripts/shared (shared/README.md: each machine copies them all)",
           sorted(mod.SHARED_FILES) == shared_now, (sorted(mod.SHARED_FILES), shared_now))
     check("C6", "every daemon file it copies exists, and support_bot.py takes only names remote_port.py still defines",

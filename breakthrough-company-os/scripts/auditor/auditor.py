@@ -500,20 +500,54 @@ def plist_for(cfg):
                                      "SHELL": "/bin/zsh", "LANG": os.environ.get("LANG", "en_US.UTF-8")}}
 
 
+def mc():
+    """The skill's machine_code.py (shared/), or None in an installed copy, which never judges itself."""
+    path = os.path.normpath(os.path.join(HERE, "..", "shared", "machine_code.py"))
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location("machine_code", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def code_plan():
+    """What install writes into <home>/code today; install_code and code-status read this one list."""
+    return ([(f, os.path.join(DAEMON, f)) for f in DAEMON_FILES]
+            + [(os.path.join("shared", f), os.path.join(SHARED, f)) for f in SHARED_FILES]
+            + [("registry-schema.json", os.path.abspath(rp.SCHEMA_PATH)),
+               (os.path.join("remote-port", "remote_port.py"), os.path.abspath(rp.__file__)),
+               ("auditor.py", os.path.abspath(__file__)),
+               ("package.json", ("text", CODE_PACKAGE))])
+
+
 def install_code(home):
-    code = os.path.join(home, "code")
-    for d in ("", "shared", "remote-port"):
-        os.makedirs(os.path.join(code, d), mode=0o700, exist_ok=True)
-    for f in DAEMON_FILES:
-        shutil.copy2(os.path.join(DAEMON, f), os.path.join(code, f))
-    for f in SHARED_FILES:
-        shutil.copy2(os.path.join(SHARED, f), os.path.join(code, "shared", f))
-    shutil.copy2(rp.SCHEMA_PATH, os.path.join(code, "registry-schema.json"))
-    shutil.copy2(rp.__file__, os.path.join(code, "remote-port", "remote_port.py"))
-    shutil.copy2(os.path.abspath(__file__), os.path.join(code, "auditor.py"))
-    with open(os.path.join(code, "package.json"), "w") as fh:
-        fh.write(CODE_PACKAGE)
-    return code
+    """The code plan into <home>/code, with the record of what was written."""
+    return mc().write_plan(code_plan(), os.path.join(home, "code"))
+
+
+def write_launch_files(home, cfg):
+    """The model runs' settings and the plist, from this computer's config: prepare-schedule and apply-code."""
+    rp.write_json(os.path.join(home, "claude-settings.json"), model_settings(cfg))
+    os.makedirs(cfg["log_dir"], exist_ok=True)
+    path = os.path.join(home, "%s.plist" % LABEL)
+    with open(path, "wb") as fh:
+        plistlib.dump(plist_for(cfg), fh)
+    return path
+
+
+def machine(home):
+    """What apply-code needs to know about this computer's Auditor (a calendar job, never restarted)."""
+    cfg = load_config(home)
+
+    def busy():
+        return "is running a pass now" if mstatus.daemon_running(home) else None
+    return {"home": home, "name": cfg.get("name") or "Auditor", "kind": "auditor", "labels": [LABEL],
+            "daemon": False, "plan": code_plan(), "busy": busy, "lock": None,
+            "regenerate": lambda: write_launch_files(home, cfg),
+            "check": [sys.executable, os.path.abspath(__file__), "check", "--home", home],
+            "check_note": "it reads what a pass reads and writes nothing; the next pass runs at its hour.",
+            "log_file": None}
 
 
 def model_settings(cfg):
@@ -527,11 +561,7 @@ def verb_prepare(args):
         if rp.protected_part(p):
             return EXIT_CONFIG, "FAILED: %s (%s) is inside a folder a schedule cannot open." % (label, p), "configure again."
     install_code(home)
-    rp.write_json(os.path.join(home, "claude-settings.json"), model_settings(cfg))
-    os.makedirs(cfg["log_dir"], exist_ok=True)
-    path = os.path.join(home, "%s.plist" % LABEL)
-    with open(path, "wb") as fh:
-        plistlib.dump(plist_for(cfg), fh)
+    path = write_launch_files(home, cfg)
     agent = "~/Library/LaunchAgents/%s.plist" % LABEL
     print("Prepared, loaded nothing. In this order:")
     print("  1. Start the schedule (%s; it survives a reboot):" % schedule_words([tuple(int(x) for x in a.split(":")) for a in cfg["at"]]))
@@ -593,7 +623,11 @@ def main(argv=None):
         p.add_argument(hidden, help=argparse.SUPPRESS)
     for verb in ("check", "run", "status", "prepare-schedule", "remove"):
         sub.add_parser(verb).add_argument("--home")
+    if mc():
+        mc().add_verbs(sub, home_required=False)
     args = ap.parse_args(argv)
+    if args.verb in ("code-status", "apply-code"):
+        return mc().run_verb(args, HERE, home_of(args), "auditor.py", machine, Stop)
     fn = {"configure": verb_configure, "check": verb_check, "run": verb_run, "status": verb_status,
           "prepare-schedule": verb_prepare, "remove": verb_remove}[args.verb]
     try:
@@ -606,6 +640,8 @@ def main(argv=None):
     print(line)
     if nxt:
         print("Next: %s" % nxt)
+    if mc():
+        mc().tail(args, HERE, home_of(args), code_plan, ("check", "run", "remove"))
     return code
 
 

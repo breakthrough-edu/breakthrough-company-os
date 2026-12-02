@@ -389,9 +389,10 @@ def part_a(msb):
     present = {f for f in os.listdir(DAEMON) if not f.startswith(".")}
     check("A2", "prepare-schedule copies every daemon file", listed == present, present ^ listed)
     shared_listed = set(remote_port.SHARED_FILES)
-    # local_status.py and dashboard.py are read-only tools a person runs from the skill, never a machine's code
+    # local_status.py, local_code.py and dashboard.py are read-only tools a person runs from the skill, and
+    # machine_code.py is used only by the skill's own programs: none of them is a machine's code
     shared_present = {f for f in os.listdir(SHARED) if f.endswith((".mjs", ".json", ".py")) and not f.startswith(".")} - {
-        "local_status.py", "dashboard.py"}
+        "local_status.py", "local_code.py", "dashboard.py", "machine_code.py"}
     check("A2", "prepare-schedule copies every shared file (U40 (6))", shared_listed == shared_present, shared_present ^ shared_listed)
     # The ported code, wherever it lives now: lark, claude-run and util in the shared folder.
     for d, f in ((SHARED, "lark.mjs"), (SHARED, "claude-run.mjs"), (DAEMON, "cards.mjs"), (SHARED, "util.mjs"), (DAEMON, "remote-port.mjs")):
