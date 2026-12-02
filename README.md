@@ -51,7 +51,7 @@ Then, in Claude Code, say what you want, in English or 中文: "add a Watcher", 
 
 The company computer itself is set up with [references/set-up-the-company-computer.md](breakthrough-company-os/references/set-up-the-company-computer.md).
 
-To update, update both repos together: `my-second-brain` first, then this one.
+To update, update both repos together: `my-second-brain` first, then this one. An update changes the skills only, never the code your machines run: each runs its own copy. After updating, open a new Claude Code session and say **"apply the new version to my machines"** (「把新版套到我的机器上」): it lists which machines run older code, and swaps, restarts and checks each one only on your yes, keeping the old code so one command can put it back. The company computer is updated with `./maint apply-update` from the maintenance folder.
 
 ## How it stays safe
 

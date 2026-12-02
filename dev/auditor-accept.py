@@ -325,7 +325,7 @@ def part_g():
     check("G1", "every name auditor.py takes from remote_port.py is defined there", all(hasattr(mod.rp, n) for n in mod.FROM_REMOTE_PORT))
     # local_status.py and dashboard.py are read-only tools a person runs from the skill, never a machine's code
     present = {f for f in os.listdir(SHARED) if f.endswith((".mjs", ".json", ".py")) and not f.startswith(".")} - {
-        "local_status.py", "dashboard.py"}
+        "local_status.py", "local_code.py", "dashboard.py", "machine_code.py"}
     check("G2", "prepare-schedule copies every shared file", set(mod.SHARED_FILES) == present, present ^ set(mod.SHARED_FILES))
     dfiles = {f for f in os.listdir(DAEMON) if not f.startswith(".")}
     check("G2", "prepare-schedule copies every file of the job", set(mod.DAEMON_FILES) == dfiles, dfiles ^ set(mod.DAEMON_FILES))

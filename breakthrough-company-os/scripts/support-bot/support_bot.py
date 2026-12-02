@@ -336,18 +336,50 @@ def plist_for(cfg):
                                      "SHELL": "/bin/zsh", "LANG": os.environ.get("LANG", "en_US.UTF-8")}}
 
 
+def mc():
+    """The skill's machine_code.py (shared/), or None in an installed copy, which never judges itself."""
+    path = os.path.normpath(os.path.join(HERE, "..", "shared", "machine_code.py"))
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location("machine_code", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def code_plan(schema_path=None):
+    """What install writes into <home>/code today; install_code and code-status read this one list."""
+    return ([(f, os.path.join(DAEMON, f)) for f in DAEMON_FILES]
+            + [(os.path.join("shared", f), os.path.join(SHARED, f)) for f in SHARED_FILES]
+            + [("registry-schema.json", schema_path or SCHEMA_PATH), ("package.json", ("text", CODE_PACKAGE))])
+
+
 def install_code(home, schema_path=None):
-    """The daemon into <home>/code with the shared code and the registry schema it reads."""
-    code = os.path.join(home, "code")
-    os.makedirs(os.path.join(code, "shared"), mode=0o700, exist_ok=True)
-    for f in DAEMON_FILES:
-        shutil.copy2(os.path.join(DAEMON, f), os.path.join(code, f))
-    for f in SHARED_FILES:
-        shutil.copy2(os.path.join(SHARED, f), os.path.join(code, "shared", f))
-    shutil.copy2(schema_path or SCHEMA_PATH, os.path.join(code, "registry-schema.json"))
-    with open(os.path.join(code, "package.json"), "w") as fh:
-        fh.write(CODE_PACKAGE)
-    return code
+    """The code plan into <home>/code, with the record of what was written."""
+    return mc().write_plan(code_plan(schema_path), os.path.join(home, "code"))
+
+
+def write_launch_files(home, cfg):
+    """The plist, from this computer's config: prepare-schedule and apply-code."""
+    os.makedirs(cfg["log_dir"], exist_ok=True)
+    path = os.path.join(home, "%s.plist" % LABEL)
+    with open(path, "wb") as fh:
+        plistlib.dump(plist_for(cfg), fh)
+    return path
+
+
+def machine(home):
+    """What apply-code needs to know about this computer's Support bot."""
+    cfg = load_config(home)
+    return {"home": home, "name": cfg.get("name") or "Support bot", "kind": "support-bot", "labels": [LABEL],
+            "daemon": True, "plan": code_plan(cfg.get("schema_path")), "lock": None,
+            # nothing it does runs longer than a moment; its ticket cards and open alerts wait in state/ and are kept
+            "busy": lambda: None,
+            "regenerate": lambda: write_launch_files(home, cfg),
+            "check": [sys.executable, os.path.abspath(__file__), "check", "--home", home],
+            "check_note": "it reads the tables and the roster it works from and writes nothing. Ticket cards and "
+                          "open alerts are kept.",
+            "log_file": cfg.get("log_file")}
 
 
 def verb_prepare(args):
@@ -359,10 +391,7 @@ def verb_prepare(args):
     if not os.path.exists(os.path.join(home, "state", "check-passed.json")):
         return EXIT_CONFIG, "FAILED: check has not passed on this computer yet.", "python3 support_bot.py check --home %s" % shlex.quote(home)
     install_code(home, cfg.get("schema_path"))
-    os.makedirs(cfg["log_dir"], exist_ok=True)
-    path = os.path.join(home, "%s.plist" % LABEL)
-    with open(path, "wb") as fh:
-        plistlib.dump(plist_for(cfg), fh)
+    path = write_launch_files(home, cfg)
     agent = "~/Library/LaunchAgents/%s.plist" % LABEL
     print("Prepared, loaded nothing. On a company computer, company_computer.py, from the admin account's own copy, installs it instead (set-up-the-company-computer.md).")
     print("On this Mac, the owner starts it (it starts again after a reboot):")
@@ -413,7 +442,11 @@ def main(argv=None):
         p.add_argument(hidden, help=argparse.SUPPRESS)
     for verb in ("check", "status", "prepare-schedule", "remove"):
         sub.add_parser(verb).add_argument("--home")
+    if mc():
+        mc().add_verbs(sub, home_required=False)
     args = ap.parse_args(argv)
+    if args.verb in ("code-status", "apply-code"):
+        return mc().run_verb(args, HERE, home_of(args), "support_bot.py", machine, Stop)
     fn = {"configure": verb_configure, "check": verb_check, "status": verb_status, "prepare-schedule": verb_prepare,
           "remove": verb_remove}[args.verb]
     try:
@@ -424,6 +457,8 @@ def main(argv=None):
     print(line)
     if nxt:
         print("Next: %s" % nxt)
+    if mc():
+        mc().tail(args, HERE, home_of(args), code_plan, ("check", "remove"))
     return code
 
 

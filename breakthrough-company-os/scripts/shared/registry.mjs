@@ -76,7 +76,7 @@ export function checkInfo(infoRows, schema, { dataHub = null, who = 'this machin
       code: older ? 'schema-older' : 'schema-newer', exit: 4, theirs, mine,
       why: `the registry is at schema ${theirs ?? 'none'}, ${who}'s code expects ${mine}`,
       next: older ? "update the registry: the Chief runs the newer my-second-brain's registry script from their Session"
-        : 'update this side: install the matching breakthrough-company-os release on this computer, then run prepare-schedule again',
+        : 'update this side: update breakthrough-company-os on this computer (npx skills update -g), then say "apply the new version to my machines" (把新版套到我的机器上) to a Session; on the company computer, ./maint apply-update',
     };
   }
   if (dataHub && textOf(row['Data Hub base']).trim() !== dataHub) {

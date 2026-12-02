@@ -26,7 +26,8 @@ WHAT IT CHECKS
       can run twice; FileVault off, auto-login on and Remote Login off each stop it before anything.
     Part F, the fixed scripts: install-key (no echo, 0600, never read back), keyfile-security,
       status, restart, pause across a restart, resume, self-check, login-probe (good and expired),
-      resend-stuck, apply-update (origin only, no local edits, fast-forward, each machine prepared
+      resend-stuck, apply-update (origin only, no local edits, fast-forward, each machine prepared,
+      a machine whose new plist differs from its LaunchDaemon not restarted and the admin named
       and restarted), logs, the fixed.log line, and refusal when not root.
     Part C, claude-bot: the setup-token reaches only the claude it starts; an ANTHROPIC_ key never
       does; with step 12a's switch file on it starts it with no token; a switch that does not parse
@@ -804,6 +805,52 @@ def part_f(server):
         kicks = len([c for c in w.sys_calls("launchctl") if c["args"][0] == "kickstart"]) - n_kick
         check("F16 apply-update fast-forwards from the origin, has each machine take it, and restarts them",
               (w.cos / "NEW").exists() and "UPDATED" in out and kicks >= 3, "updated, %d restarts" % kicks, "exit %s %s" % (code, out[-400:]))
+        # F16b: a new version whose prepare changes how the Pipe starts (its plist): apply-update does not restart
+        # it (it would start the old way) and says the admin installs; the others are restarted as before.
+        lay = json.loads((w.base / "machine.json").read_text())
+        pm = [m for m in lay["machines"] if m["kind"] == "pipe"][0]
+        agent = pm.get("agent") or os.path.join(pm["home"], "%s.plist" % pm["label"])
+        bump = w.tmp / "bump-plist.py"
+        bump.write_text("import plistlib, sys\np = sys.argv[1]\nd = plistlib.load(open(p, 'rb'))\n"
+                        "d['ThrottleInterval'] = 61\nplistlib.dump(d, open(p, 'wb'))\nprint('PREPARED: plist moved')\n")
+        pm["prepare"] = [sys.executable, str(bump), agent]
+        (w.base / "machine.json").write_text(json.dumps(lay))
+        (w.breakthrough_work / "NEW").write_text("v3\n")
+        git(["-C", str(w.breakthrough_work), "add", "-A"])
+        git(["-C", str(w.breakthrough_work), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "v3"])
+        git(["-C", str(w.breakthrough_work), "push", "-q", str(w.breakthrough_origin), "main"])
+        before = [c for c in w.sys_calls("launchctl") if c["args"][0] == "kickstart"]
+        code, out = w.fixed_cmd("apply-update")
+        kicked = [c["args"][-1] for c in w.sys_calls("launchctl") if c["args"][0] == "kickstart"][len(before):]
+        check("F16b apply-update whose new version changes a machine's plist does not restart it and names the admin's install",
+              code == 2 and "NEEDS THE ADMIN" in out and "ZZ Test Shop pipe" in out and "write-install" in out
+              and not any(k.endswith(pm["label"]) for k in kicked) and len(kicked) >= 2,
+              "exit 2, %d others restarted" % len(kicked), "exit %s, kicked %s: %s" % (code, kicked, out[-500:]))
+        # F16c: the remedy F16b prints, followed: write-install rebuilds the Pipe's LaunchDaemon from its newly prepared
+        # plist, install.sh puts it in place, and the next apply-update restarts it with every other machine.
+        cw, ow = w.kitpy("write-install", "--kit", str(w.kit))
+        kit_pl = plistlib.load(open(w.kit / "LaunchDaemons" / ("%s.plist" % pm["label"]), "rb"))
+        ci, oi = run(["/bin/sh", str(w.kit / "install.sh")], w.env)
+        (w.breakthrough_work / "NEW").write_text("v4\n")
+        git(["-C", str(w.breakthrough_work), "add", "-A"])
+        git(["-C", str(w.breakthrough_work), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "v4"])
+        git(["-C", str(w.breakthrough_work), "push", "-q", str(w.breakthrough_origin), "main"])
+        lay = json.loads((w.base / "machine.json").read_text())
+        for m in lay["machines"]:
+            if m["kind"] == "pipe":  # a prepare that writes the same plist again: nothing moves this time
+                m["prepare"] = [sys.executable, "-c", "print('PREPARED: unchanged')"]
+            if m["kind"] == "watcher":  # install.sh put the kit's machine.json back: the stand-in Watcher again (as F16)
+                m["prepare"] = [sys.executable, "-c", "print('PREPARED: stand-in')"]
+        (w.base / "machine.json").write_text(json.dumps(lay))
+        before = [c for c in w.sys_calls("launchctl") if c["args"][0] == "kickstart"]
+        code, out = w.fixed_cmd("apply-update")
+        kicked = [c["args"][-1] for c in w.sys_calls("launchctl") if c["args"][0] == "kickstart"][len(before):]
+        check("F16c the remedy works: write-install rebuilds the LaunchDaemon from the new plist, and the next apply-update "
+              "restarts every machine",
+              cw == 0 and kit_pl.get("ThrottleInterval") == 61 and ci == 0 and code == 0 and "UPDATED" in out
+              and any(k.endswith(pm["label"]) for k in kicked),
+              "rebuilt, restarted", "write-install %s, ThrottleInterval %s, install %s, apply %s, kicked %s: %s %s" % (
+                  cw, kit_pl.get("ThrottleInterval"), ci, code, kicked, ow[-200:], out[-300:]))
         code, out = w.fixed_cmd("logs", "ZZ Test Shop pipe", "--lines", "5")
         check("F17 logs prints the machine's own log files", code == 0 and "==" in out, "printed", out[-200:])
         flog = (w.base / "state" / "fixed.log").read_text()
@@ -1280,7 +1327,10 @@ def part_r_bot_read(server):
         code, out = w.kitpy("write-install", "--kit", str(w.kit))
         kept = (w.kit / "install.sh").read_text() == before + "# marker\n"
         check("R10 a config the bot user cannot read either stops write-install, naming the path; nothing is skipped or written (R27)",
-              code == 2 and str(au / "config.json") in out and "could not be read as the bot user" in out and "Next:" in out and kept,
+              # v1.1.0: write-install reads each machine's prepared plist first (to rebuild its LaunchDaemon from it), so the
+              # path it names may be that plist, in the same unreadable home
+              code == 2 and (str(au / "config.json") in out or str(au / "com.breakthrough-company-os.auditor.plist") in out)
+              and "could not be read as the bot user" in out and "Next:" in out and kept,
               "refused, kit kept", out[-400:])
         sb2 = w.bot_home / "machines" / "support-bot-2"
         sb2.mkdir()

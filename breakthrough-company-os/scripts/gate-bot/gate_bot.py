@@ -860,26 +860,61 @@ def plist_for(cfg):
                                      "SHELL": "/bin/zsh", "LANG": os.environ.get("LANG", "en_US.UTF-8")}}
 
 
+def mc():
+    """The skill's machine_code.py (shared/), or None in an installed copy, which never judges itself."""
+    path = os.path.normpath(os.path.join(HERE, "..", "shared", "machine_code.py"))
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location("machine_code", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def code_plan():
+    """What install writes into <home>/code today; install_code and code-status read this one list."""
+    pdir = os.path.dirname(os.path.abspath(pipe.__file__))
+    return ([(f, os.path.join(DAEMON, f)) for f in DAEMON_FILES]
+            + [(os.path.join("items", f), os.path.join(DAEMON, "items", f)) for f in ITEM_FILES]
+            + [(os.path.join("prompts", f), os.path.join(DAEMON, "prompts", f)) for f in PROMPT_FILES]
+            + [(os.path.join("shared", f), os.path.join(SHARED, f)) for f in SHARED_FILES]
+            + [(os.path.join("pipe", f), os.path.join(pdir, f)) for f in PIPE_FILES]
+            + [("registry-schema.json", os.path.join(pdir, "registry-schema.json")),
+               (os.path.join("remote-port", "remote_port.py"), os.path.abspath(rp.__file__)),
+               ("gate_bot.py", os.path.abspath(__file__)),
+               ("package.json", ("text", CODE_PACKAGE))])
+
+
 def install_code(home):
-    code = os.path.join(home, "code")
-    for d in ("", "items", "prompts", "shared", "pipe", "remote-port"):
-        os.makedirs(os.path.join(code, d), mode=0o700, exist_ok=True)
-    for f in DAEMON_FILES:
-        shutil.copy2(os.path.join(DAEMON, f), os.path.join(code, f))
-    for f in ITEM_FILES:
-        shutil.copy2(os.path.join(DAEMON, "items", f), os.path.join(code, "items", f))
-    for f in PROMPT_FILES:
-        shutil.copy2(os.path.join(DAEMON, "prompts", f), os.path.join(code, "prompts", f))
-    for f in SHARED_FILES:
-        shutil.copy2(os.path.join(SHARED, f), os.path.join(code, "shared", f))
-    for f in PIPE_FILES:
-        shutil.copy2(os.path.join(os.path.dirname(pipe.__file__), f), os.path.join(code, "pipe", f))
-    shutil.copy2(os.path.join(os.path.dirname(pipe.__file__), "registry-schema.json"), os.path.join(code, "registry-schema.json"))
-    shutil.copy2(rp.__file__, os.path.join(code, "remote-port", "remote_port.py"))
-    shutil.copy2(os.path.abspath(__file__), os.path.join(code, "gate_bot.py"))
-    with open(os.path.join(code, "package.json"), "w") as fh:
-        fh.write(CODE_PACKAGE)
-    return code
+    """The code plan into <home>/code, with the record of what was written."""
+    return mc().write_plan(code_plan(), os.path.join(home, "code"))
+
+
+def write_launch_files(home, cfg):
+    """The model runs' settings and the plist, from this computer's config: prepare-schedule and apply-code."""
+    rp.write_json(os.path.join(home, "claude-settings.json"), rp.route.with_helper(MODEL_SETTINGS, rp.route.read_route(), cfg.get("security_bin")))
+    os.makedirs(cfg["log_dir"], exist_ok=True)
+    path = os.path.join(home, "%s.plist" % label_of(cfg))
+    with open(path, "wb") as fh:
+        plistlib.dump(plist_for(cfg), fh)
+    return path
+
+
+def machine(home):
+    """What apply-code needs to know about this Gate bot."""
+    cfg = load_config(home)
+
+    def busy():
+        hb = mc().live_beat(home) or {}  # a stopped machine's last beat never reads as busy
+        if (hb.get("queued") or 0) > (hb.get("waiting") or 0):
+            return "is answering or drafting for someone right now"
+        return None
+    return {"home": home, "name": cfg["name"], "kind": "gate-bot", "labels": [label_of(cfg)], "daemon": True,
+            "plan": code_plan(), "busy": busy, "lock": None, "regenerate": lambda: write_launch_files(home, cfg),
+            "check": [sys.executable, os.path.abspath(__file__), "check", "--home", home],
+            "check_note": "it makes one small model call and reads the tables it may touch; it writes nothing. "
+                          "Cards nobody has pressed and approvals that wait are kept.",
+            "log_file": cfg.get("log_file")}
 
 
 def verb_prepare(args):
@@ -889,11 +924,7 @@ def verb_prepare(args):
         if pipe.protected_part(p):
             return EXIT_CONFIG, "FAILED: %s (%s) is inside a folder a schedule cannot open." % (label, p), "configure again."
     install_code(home)
-    rp.write_json(os.path.join(home, "claude-settings.json"), rp.route.with_helper(MODEL_SETTINGS, rp.route.read_route(), cfg.get("security_bin")))
-    os.makedirs(cfg["log_dir"], exist_ok=True)
-    path = os.path.join(home, "%s.plist" % label_of(cfg))
-    with open(path, "wb") as fh:
-        plistlib.dump(plist_for(cfg), fh)
+    path = write_launch_files(home, cfg)
     agent = "~/Library/LaunchAgents/%s.plist" % label_of(cfg)
     print("Prepared, loaded nothing.")
     print("On the company computer, from the admin account's own copy of this skill (never the bot user's clone): "
@@ -998,7 +1029,14 @@ def main(argv=None):
     lg.add_argument("--remove-all", action="store_true")
     for verb in ("status", "prepare-schedule", "remove"):
         sub.add_parser(verb).add_argument("--home")
+    if mc():
+        mc().add_verbs(sub, home_required=False)
     args = ap.parse_args(argv)
+    if args.verb in ("code-status", "apply-code"):
+        if not getattr(args, "home", None):
+            print("FAILED: --home is required.\nNext: pass the home configure printed.")
+            return EXIT_CONFIG
+        return mc().run_verb(args, HERE, home_of(args), "gate_bot.py", machine, (Stop, pipe.Stop))
     fn = {"configure": verb_configure, "check": verb_check, "status": verb_status, "prepare-schedule": verb_prepare,
           "logins": verb_logins, "remove": verb_remove}[args.verb]
     try:
@@ -1011,6 +1049,8 @@ def main(argv=None):
     print(line)
     if nxt:
         print("Next: %s" % nxt)
+    if mc() and getattr(args, "home", None) and not getattr(args, "founder", False):
+        mc().tail(args, HERE, home_of(args), code_plan, ("check", "logins", "remove"))
     return code
 
 

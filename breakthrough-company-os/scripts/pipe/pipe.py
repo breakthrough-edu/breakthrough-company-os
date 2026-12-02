@@ -128,6 +128,23 @@ def keychain_item(name, rule=None, source=False):
     return rule["service"], (rule["source_account"] if source else rule["account"]).format(slug=slug_of(name, rule))
 
 
+def mc():
+    """The skill's machine_code.py (shared/), or None in an installed copy, which never judges itself."""
+    path = os.path.normpath(os.path.join(HERE, "..", "shared", "machine_code.py"))
+    if not os.path.isfile(path):
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("machine_code", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def code_plan():
+    """What install writes into <home>/code today: install_code and code-status read this one list."""
+    return [(f, os.path.join(HERE, f)) for f in CODE_FILES]
+
+
 def default_home(name):
     return os.path.expanduser("~/Library/Application Support/breakthrough-company-os/pipes/%s" % slug_of(name))
 
@@ -544,8 +561,9 @@ def read_registry(lark, cfg, schema):
             nxt = ("update the registry: the Chief runs the newer my-second-brain's registry script from "
                    "their Session. This Pipe does not run until then.")
         else:
-            nxt = ("update this side: install the matching breakthrough-company-os release on this computer, "
-                   "then run prepare-schedule again.")
+            nxt = ("update this side: update breakthrough-company-os on this computer (npx skills update -g), then "
+                   "say \"apply the new version to my machines\" (把新版套到我的机器上) to a Session; on the company "
+                   "computer, ./maint apply-update.")
         raise Stop(4, "FAILED: the registry is at schema %s, this Pipe's code expects %s." % (theirs, mine), nxt)
     if text_of(row.get("Data Hub base")).strip() != cfg["data_hub"]:
         raise Stop(2, "FAILED: the registry describes Data Hub %s, this Pipe is set up for %s."
@@ -1036,6 +1054,47 @@ def plist_for(cfg, python):
     return p
 
 
+def write_launch_files(home, cfg, python):
+    """The parts of an install made from this computer's config: the config without the skill's schema path,
+    and the plist. prepare-schedule and apply-code both write them here."""
+    cfg_on_disk = json.load(open(config_path(home)))
+    cfg_on_disk.pop("schema_path", None)  # the scheduled copy reads the schema beside it
+    write_json(config_path(home), cfg_on_disk)
+    os.makedirs(os.path.expanduser(cfg.get("log_dir") or "~/Library/Logs/breakthrough-company-os"), exist_ok=True)
+    plist = plist_for(cfg, python)
+    ppath = os.path.join(home, "%s.plist" % plist["Label"])
+    with open(ppath, "wb") as fh:
+        plistlib.dump(plist, fh)
+    return ppath, plist
+
+
+def machine(home):
+    """What apply-code needs to know about this Pipe."""
+    m = mc()
+    cfg = load_config(home)
+    label = "com.breakthrough-company-os.pipe.%s" % cfg["slug"]
+    old = m.read_plist(os.path.join(home, "%s.plist" % label)) or {}
+    python = (old.get("ProgramArguments") or ["/usr/bin/python3"])[0]
+
+    def lock():
+        fh = open(os.path.join(home, "run.lock"), "w")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except OSError:
+            fh.close()
+            return None
+    return {"home": home, "name": cfg["name"], "kind": "pipe", "labels": [label], "daemon": False,
+            "plan": code_plan(), "busy": lambda: None, "lock": lock,
+            "regenerate": lambda: write_launch_files(home, cfg, python),
+            "check": [sys.executable, os.path.abspath(__file__), "check", "--home", home],
+            "proof_extra": [("one run by hand, as the schedule runs it",
+                             [python, os.path.join(home, "code", "pipe.py"), "run", "--home", home, "--scheduled"])],
+            "check_note": "it reads the source and the Mirror table and writes nothing; then one run copies what is new, "
+                          "as the schedule would.",
+            "log_file": None}
+
+
 def verb_prepare(args):
     home = os.path.abspath(os.path.expanduser(args.home))
     cfg = load_config(home)
@@ -1045,17 +1104,8 @@ def verb_prepare(args):
         if protected_part(p):
             return 2, "FAILED: %s is inside a folder a schedule cannot open." % p, "choose another place."
     code = os.path.join(home, "code")
-    os.makedirs(code, exist_ok=True)
-    for f in CODE_FILES:
-        shutil.copy2(os.path.join(HERE, f), os.path.join(code, f))
-    cfg_on_disk = json.load(open(config_path(home)))
-    cfg_on_disk.pop("schema_path", None)  # the scheduled copy reads the schema beside it
-    write_json(config_path(home), cfg_on_disk)
-    os.makedirs(os.path.expanduser(cfg.get("log_dir") or "~/Library/Logs/breakthrough-company-os"), exist_ok=True)
-    plist = plist_for(cfg, python)
-    ppath = os.path.join(home, "%s.plist" % plist["Label"])
-    with open(ppath, "wb") as fh:
-        plistlib.dump(plist, fh)
+    mc().write_plan(code_plan(), code)
+    ppath, plist = write_launch_files(home, cfg, python)
     agents = "~/Library/LaunchAgents/%s.plist" % plist["Label"]
     print("Prepared, loaded nothing. In this order:")
     print("  1. run once by hand:  %s %s run --home %s --scheduled" % (
@@ -1103,9 +1153,14 @@ def main(argv=None):
             q.add_argument("--scheduled", action="store_true")
         if verb == "prepare-schedule":
             q.add_argument("--python")
+    if mc():
+        mc().add_verbs(sub)
     args = ap.parse_args(argv)
     if args.verb != "run":
         args.scheduled = False
+    if args.verb in ("code-status", "apply-code"):
+        return mc().run_verb(args, HERE, os.path.abspath(os.path.expanduser(args.home)), "pipe.py",
+                             lambda home: machine(home), Stop)
     try:
         if args.verb == "configure":
             code, line, nxt = verb_configure(args)
@@ -1120,6 +1175,8 @@ def main(argv=None):
     print(line)
     if nxt:
         print("Next: %s" % nxt)
+    if mc() and getattr(args, "home", None):
+        mc().tail(args, HERE, os.path.abspath(os.path.expanduser(args.home)), code_plan, ("check",))
     return code
 
 
